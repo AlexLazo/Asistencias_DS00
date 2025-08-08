@@ -10,8 +10,35 @@ Este es un sistema simplificado de control de entrada matinal desarrollado en Py
 - **📈 Análisis Avanzado**: Reportes por rutas y contratistas
 - **📂 Integración HEADCOUNT**: Carga automática desde archivo HEADCOUNT.xlsx
 - **💾 Base de Datos SQLite**: Almacenamiento persistente y confiable
+- **📥 Exportación Excel**: Reportes profesionales con múltiples hojas
 
-## 🚀 Instalación y Configuración
+## 🚀 Despliegue en Railway
+
+### ⚡ Despliegue Rápido:
+
+1. **Fork este repositorio** en tu cuenta de GitHub
+2. **Conecta Railway** a tu cuenta de GitHub
+3. **Crea nuevo proyecto** en [Railway](https://railway.app)
+4. **Selecciona este repositorio**
+5. **¡Deploy automático!** Railway detecta la configuración
+
+### 🔧 Configuración Incluida:
+
+- ✅ `Procfile` - Comando de inicio
+- ✅ `railway.toml` - Configuración específica
+- ✅ `requirements.txt` - Dependencias optimizadas
+- ✅ `.streamlit/config.toml` - Configuración Streamlit
+- ✅ `runtime.txt` - Versión Python
+- ✅ `.railwayignore` - Archivos excluidos
+
+### 🌐 Variables de Entorno (Opcionales):
+
+```bash
+DATABASE_PATH=asistencias.db  # Ruta de la base de datos
+PORT=8501                     # Puerto (Railway lo asigna automáticamente)
+```
+
+## 🛠️ Instalación Local
 
 ### Prerrequisitos
 - Python 3.8 o superior

@@ -2,6 +2,7 @@ import sqlite3
 import pandas as pd
 from datetime import datetime, date
 import os
+from io import BytesIO
 
 class DatabaseManager:
     def __init__(self, db_path="asistencias.db"):
@@ -267,3 +268,71 @@ class DatabaseManager:
         df = pd.read_sql_query(query, conn, params=params)
         conn.close()
         return df
+    
+    def generar_reporte_excel(self, fecha_inicio=None, fecha_fin=None):
+        """Genera un reporte completo en formato Excel"""
+        # Obtener todos los datos
+        df_asistencias = self.obtener_asistencias_detalle(fecha_inicio, fecha_fin)
+        df_estadisticas_ruta = self.obtener_estadisticas_por_ruta()
+        df_estadisticas_contratista = self.obtener_estadisticas_por_contratista()
+        df_empleados = self.obtener_empleados()
+        
+        # Crear buffer en memoria
+        buffer = BytesIO()
+        
+        # Crear archivo Excel con múltiples hojas
+        with pd.ExcelWriter(buffer, engine='openpyxl') as writer:
+            # Hoja 1: Asistencias detalladas
+            if not df_asistencias.empty:
+                df_asistencias.to_excel(writer, sheet_name='Asistencias_Detalle', index=False)
+            
+            # Hoja 2: Estadísticas por ruta
+            if not df_estadisticas_ruta.empty:
+                df_estadisticas_ruta.to_excel(writer, sheet_name='Estadisticas_Ruta', index=False)
+            
+            # Hoja 3: Estadísticas por contratista
+            if not df_estadisticas_contratista.empty:
+                df_estadisticas_contratista.to_excel(writer, sheet_name='Estadisticas_Contratista', index=False)
+            
+            # Hoja 4: Lista de empleados
+            if not df_empleados.empty:
+                df_empleados.to_excel(writer, sheet_name='Lista_Empleados', index=False)
+        
+        buffer.seek(0)
+        return buffer
+    
+    def generar_reporte_asistencias_excel(self, fecha_inicio=None, fecha_fin=None, filtros=None):
+        """Genera reporte específico de asistencias en Excel con filtros aplicados"""
+        df = self.obtener_asistencias_detalle(fecha_inicio, fecha_fin)
+        
+        # Aplicar filtros si se proporcionan
+        if filtros and not df.empty:
+            if 'ruta' in filtros and filtros['ruta'] != 'Todas':
+                df = df[df['ruta'] == filtros['ruta']]
+            if 'contratista' in filtros and filtros['contratista'] != 'Todos':
+                df = df[df['contratista'] == filtros['contratista']]
+            if 'estado' in filtros and filtros['estado'] != 'Todos':
+                df = df[df['estado'] == filtros['estado']]
+        
+        # Crear buffer en memoria
+        buffer = BytesIO()
+        
+        # Generar Excel
+        with pd.ExcelWriter(buffer, engine='openpyxl') as writer:
+            df.to_excel(writer, sheet_name='Reporte_Asistencias', index=False)
+            
+            # Opcional: agregar una hoja de resumen
+            if not df.empty:
+                resumen = {
+                    'Total Registros': [len(df)],
+                    'Presentes': [len(df[df['estado'] == 'presente'])],
+                    'Tardanzas': [len(df[df['estado'] == 'tardanza'])],
+                    'Ausentes': [len(df[df['estado'] == 'ausente'])],
+                    'Fecha Inicio': [fecha_inicio if fecha_inicio else 'N/A'],
+                    'Fecha Fin': [fecha_fin if fecha_fin else 'N/A']
+                }
+                df_resumen = pd.DataFrame(resumen)
+                df_resumen.to_excel(writer, sheet_name='Resumen', index=False)
+        
+        buffer.seek(0)
+        return buffer
