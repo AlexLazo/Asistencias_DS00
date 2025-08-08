@@ -6,6 +6,7 @@ from datetime import datetime, date, timedelta
 from database import DatabaseManager
 import numpy as np
 import time
+import os
 
 # Configuración de la página
 st.set_page_config(
@@ -55,7 +56,9 @@ st.markdown("""
 
 # Inicializar base de datos
 if 'db_manager' not in st.session_state:
-    st.session_state.db_manager = DatabaseManager()
+    # Para Railway, usar ruta relativa para la base de datos
+    db_path = os.getenv('DATABASE_PATH', 'asistencias.db')
+    st.session_state.db_manager = DatabaseManager(db_path)
 
 def main():
     st.title("� Sistema de Control de Entrada Matinal")
@@ -528,6 +531,28 @@ def mostrar_registro_asistencias():
 def mostrar_reportes():
     st.header("📊 Reportes y Análisis")
     
+    # Botón para reporte completo
+    col1, col2, col3 = st.columns([2, 1, 1])
+    with col1:
+        st.markdown("### 📋 **Opciones de Descarga**")
+    with col2:
+        if st.button("📊 Reporte Completo Excel", type="primary"):
+            # Generar reporte completo
+            buffer_completo = st.session_state.db_manager.generar_reporte_excel()
+            fecha_actual = date.today().strftime("%Y%m%d")
+            
+            st.download_button(
+                label="⬇️ Descargar Reporte Completo",
+                data=buffer_completo,
+                file_name=f"reporte_completo_asistencias_{fecha_actual}.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                key="descarga_completa"
+            )
+    with col3:
+        st.info("Incluye todas las hojas de datos")
+    
+    st.markdown("---")
+    
     # Filtros de fecha
     col1, col2 = st.columns(2)
     with col1:
@@ -732,14 +757,38 @@ def mostrar_reportes():
             if not df_filtrado.empty:
                 st.dataframe(df_filtrado, use_container_width=True)
                 
-                # Opción para descargar
-                csv = df_filtrado.to_csv(index=False)
-                st.download_button(
-                    label="📥 Descargar CSV",
-                    data=csv,
-                    file_name=f"reporte_asistencias_{fecha_inicio}_{fecha_fin}.csv",
-                    mime="text/csv"
-                )
+                # Opciones para descargar
+                col1, col2 = st.columns(2)
+                
+                with col1:
+                    # Crear filtros para la descarga
+                    filtros = {
+                        'ruta': ruta_filtro,
+                        'contratista': contratista_filtro,
+                        'estado': estado_filtro
+                    }
+                    
+                    # Generar archivo Excel
+                    buffer_excel = st.session_state.db_manager.generar_reporte_asistencias_excel(
+                        fecha_inicio, fecha_fin, filtros
+                    )
+                    
+                    st.download_button(
+                        label="📊 Descargar Excel",
+                        data=buffer_excel,
+                        file_name=f"reporte_asistencias_{fecha_inicio}_{fecha_fin}.xlsx",
+                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                    )
+                
+                with col2:
+                    # Opción CSV para compatibilidad
+                    csv = df_filtrado.to_csv(index=False)
+                    st.download_button(
+                        label="� Descargar CSV",
+                        data=csv,
+                        file_name=f"reporte_asistencias_{fecha_inicio}_{fecha_fin}.csv",
+                        mime="text/csv"
+                    )
             else:
                 st.info("No hay datos que coincidan con los filtros seleccionados")
         else:
