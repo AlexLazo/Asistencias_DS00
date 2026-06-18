@@ -5,7 +5,11 @@ database.py  –  Capa de datos · Sistema de Asistencias v2
 import sqlite3
 import hashlib
 import pandas as pd
-from datetime import datetime, date
+from datetime import datetime, date, timedelta, timezone
+
+_TZ = timezone(timedelta(hours=-6))
+def _now():  return datetime.now(_TZ)
+def _today(): return _now().date()
 from io import BytesIO
 from typing import Optional
 
@@ -275,7 +279,7 @@ class DB:
         Registra entrada. hora_limite = 'HH:MM' del supervisor.
         hora_entrada = None (usa hora actual), objeto time, o string 'HH:MM' / 'HH:MM:SS'.
         """
-        ahora = datetime.now()
+        ahora = _now()
 
         if hora_entrada is None:
             hora_str = ahora.strftime("%H:%M:%S")
@@ -292,7 +296,7 @@ class DB:
 
         limite = datetime.strptime(hora_limite.strip(), "%H:%M").time()
         estado = "presente" if hora_obj <= limite else "tardanza"
-        hoy    = str(date.today())
+        hoy    = str(_today())
 
         with _open(self.path) as c:
             if c.execute(

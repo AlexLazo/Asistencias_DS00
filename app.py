@@ -4,7 +4,7 @@ Ejecutar: streamlit run app.py
 """
 import os, time, tempfile
 import streamlit.components.v1 as components
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 import pandas as pd
 import plotly.express as px
@@ -12,6 +12,15 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from database import DB
+
+# ── Zona horaria El Salvador (UTC-6) ──────────────────────────────────────────
+_TZ = timezone(timedelta(hours=-6))
+
+def _now() -> datetime:
+    return datetime.now(_TZ)
+
+def _today() -> date:
+    return _now().date()
 
 # ── Configuracion de pagina ────────────────────────────────────────────────────
 st.set_page_config(
@@ -418,7 +427,7 @@ def sidebar():
                 st.rerun()
 
         st.markdown("<hr style='border-color:rgba(255,255,255,.1);margin:14px 0;'>", unsafe_allow_html=True)
-        now = datetime.now()
+        now = _now()
         st.markdown(
             f'<div style="background:rgba(255,255,255,.04);border-radius:10px;padding:10px 14px;'
             f'text-align:center;color:rgba(255,255,255,.4) !important;font-size:.74rem;line-height:2.1;">'
@@ -438,7 +447,7 @@ def sidebar():
 
 def p_dashboard():
     db  = get_db()
-    hoy = date.today()
+    hoy = _today()
     cabecera("📊", "Dashboard", f"Resumen del dia — {hoy.strftime('%d/%m/%Y')}")
 
     df_hoy    = db.asistencias(hoy, hoy)
@@ -720,7 +729,7 @@ def p_registro():
                         usar = st.checkbox("Usar hora actual", value=True, key="dui_ahora")
                         hora_m = None
                         if not usar:
-                            hora_m = st.time_input("Hora:", key="dui_hora", value=datetime.now().time())
+                            hora_m = st.time_input("Hora:", key="dui_hora", value=_now().time())
                     with col_reg:
                         sep()
                         if st.button("✅ Registrar", type="primary", use_container_width=True, key="dui_reg"):
@@ -752,7 +761,7 @@ def p_registro():
                     usar_p = st.checkbox("Usar hora actual", value=True, key="pin_ahora")
                     hora_mp = None
                     if not usar_p:
-                        hora_mp = st.time_input("Hora:", key="pin_hora", value=datetime.now().time())
+                        hora_mp = st.time_input("Hora:", key="pin_hora", value=_now().time())
                     if st.button("✅ Registrar", type="primary", key="pin_reg"):
                         ok, msg = db.registrar_entrada(emp["id"], limite, sv_id, hora_mp)
                         if ok:
@@ -1027,8 +1036,8 @@ def p_reportes():
 
     # ── Filtros globales ──────────────────────────────────────────────────────
     cf1, cf2, cf3 = st.columns([2, 2, 1])
-    with cf1: fi = st.date_input("Desde:", value=date.today() - timedelta(days=30))
-    with cf2: ff = st.date_input("Hasta:", value=date.today())
+    with cf1: fi = st.date_input("Desde:", value=_today() - timedelta(days=30))
+    with cf2: ff = st.date_input("Hasta:", value=_today())
     with cf3:
         st.markdown("<br>", unsafe_allow_html=True)
         if st.button("📥 Exportar Excel", type="primary", use_container_width=True):
