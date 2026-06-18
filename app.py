@@ -491,7 +491,8 @@ def p_dashboard():
         df_w = db.tendencia_semana()
         if not df_w.empty:
             df_w2 = df_w.rename(columns={"presentes": "presente", "tardanzas": "tardanza"})
-            fig = _area_trend(df_w2, h=270)
+            df_w2["fecha"] = pd.to_datetime(df_w2["fecha"])
+            fig = _bar_trend(df_w2, h=270)
             st.plotly_chart(fig, use_container_width=True)
         else:
             st.info("Sin datos de los ultimos 7 dias.")
@@ -978,31 +979,33 @@ def _lollipop_pct(df, y_col, h=None):
     return fig
 
 
-def _area_trend(por_dia, h=380):
-    """Area chart apilada para tendencia diaria, con linea de promedio."""
+def _bar_trend(por_dia, h=380, date_fmt="%d/%m"):
+    """Barras apiladas diarias con totales anotados encima de cada barra."""
     fig = go.Figure()
-    fig.add_trace(go.Scatter(
-        x=por_dia["fecha"], y=por_dia["tardanza"],
-        name="Tardanzas", stackgroup="one", mode="lines",
-        line=dict(color="#F59E0B", width=0),
-        fillcolor="rgba(245,158,11,0.65)",
-        hovertemplate="<b>%{x|%d/%m/%Y}</b><br>Tardanzas: <b>%{y}</b><extra></extra>",
+    fechas = por_dia["fecha"].dt.strftime(date_fmt) if hasattr(por_dia["fecha"].iloc[0], "strftime") else por_dia["fecha"]
+    fig.add_trace(go.Bar(
+        x=fechas, y=por_dia["presente"],
+        name="A tiempo", marker_color=_COL["presente"], marker_line_width=0,
+        hovertemplate="<b>%{x}</b><br>A tiempo: <b>%{y}</b><extra></extra>",
     ))
-    fig.add_trace(go.Scatter(
-        x=por_dia["fecha"], y=por_dia["presente"],
-        name="A tiempo", stackgroup="one", mode="lines",
-        line=dict(color="#10B981", width=0),
-        fillcolor="rgba(16,185,129,0.65)",
-        hovertemplate="<b>%{x|%d/%m/%Y}</b><br>A tiempo: <b>%{y}</b><extra></extra>",
+    fig.add_trace(go.Bar(
+        x=fechas, y=por_dia["tardanza"],
+        name="Tardanzas", marker_color=_COL["tardanza"], marker_line_width=0,
+        hovertemplate="<b>%{x}</b><br>Tardanzas: <b>%{y}</b><extra></extra>",
     ))
-    total = (por_dia["presente"] + por_dia["tardanza"])
-    avg   = total.mean()
+    totales = por_dia["presente"] + por_dia["tardanza"]
+    for i, (f, t) in enumerate(zip(fechas, totales)):
+        if t > 0:
+            fig.add_annotation(x=f, y=t, text=str(int(t)),
+                               showarrow=False, yshift=8,
+                               font=dict(size=10, color="#CBD5E1"))
+    avg = totales.mean()
     fig.add_hline(y=avg, line_dash="dot", line_color="#64748B", line_width=1.5,
                   annotation_text=f"Prom {avg:.0f} /dia",
                   annotation_position="top left",
                   annotation_font=dict(size=10, color="#94A3B8"))
-    _fig(fig, h,
-         xaxis=dict(title=None, tickformat="%d/%m", tickfont=dict(size=11)),
+    _fig(fig, h, barmode="stack", bargap=0.25,
+         xaxis=dict(title=None, tickfont=dict(size=10), tickangle=-30),
          yaxis=dict(title="Personas", tickfont=dict(size=11)))
     return fig
 
@@ -1090,7 +1093,7 @@ def p_reportes():
             if "tardanza" not in por_dia.columns: por_dia["tardanza"] = 0
 
             st.markdown("#### 📈 Asistencia diaria")
-            fig = _area_trend(por_dia, h=390)
+            fig = _bar_trend(por_dia, h=390)
             st.plotly_chart(fig, use_container_width=True)
 
             # Distribucion horaria
