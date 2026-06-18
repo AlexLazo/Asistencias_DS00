@@ -1,338 +1,519 @@
+"""
+database.py  –  Capa de datos · Sistema de Asistencias v2
+"""
+
 import sqlite3
+import hashlib
 import pandas as pd
 from datetime import datetime, date
-import os
 from io import BytesIO
+from typing import Optional
 
-class DatabaseManager:
-    def __init__(self, db_path="asistencias.db"):
-        self.db_path = db_path
-        self.init_database()
-    
-    def init_database(self):
-        """Inicializa la base de datos con las tablas necesarias"""
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
-        
-        # Tabla de empleados
-        cursor.execute('''
-            CREATE TABLE IF NOT EXISTS empleados (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                nombre TEXT NOT NULL,
-                ruta TEXT NOT NULL,
-                posicion TEXT NOT NULL,
-                contratista TEXT NOT NULL,
-                dui TEXT UNIQUE NOT NULL,
-                activo BOOLEAN DEFAULT 1,
-                fecha_registro TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+
+# ── helpers internos ──────────────────────────────────────────────────────────
+
+def _hash(pw: str) -> str:
+    return hashlib.sha256(pw.encode("utf-8")).hexdigest()
+
+
+def _open(path: str) -> sqlite3.Connection:
+    conn = sqlite3.connect(path)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+# ── manager ───────────────────────────────────────────────────────────────────
+
+class DB:
+    def __init__(self, path: str = "asistencias.db"):
+        self.path = path
+        self._setup()
+
+    # ── Setup ─────────────────────────────────────────────────────────────────
+
+    def _setup(self):
+        with _open(self.path) as c:
+            c.executescript("""
+                PRAGMA journal_mode=WAL;
+
+                CREATE TABLE IF NOT EXISTS supervisores (
+                    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+                    usuario      TEXT    UNIQUE NOT NULL,
+                    contrasena   TEXT    NOT NULL,
+                    nombre       TEXT    NOT NULL,
+                    hora_limite  TEXT    NOT NULL DEFAULT '08:00',
+                    activo       INTEGER NOT NULL DEFAULT 1,
+                    creado_en    TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                );
+
+                CREATE TABLE IF NOT EXISTS empleados (
+                    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+                    nombre       TEXT    NOT NULL,
+                    ruta         TEXT    NOT NULL DEFAULT '',
+                    tipo_ruta    TEXT    NOT NULL DEFAULT '',
+                    posicion     TEXT    NOT NULL DEFAULT '',
+                    contratista  TEXT    NOT NULL DEFAULT '',
+                    supervisor   TEXT    NOT NULL DEFAULT '',
+                    dui          TEXT    UNIQUE NOT NULL,
+                    pin          TEXT    DEFAULT NULL,
+                    activo       INTEGER NOT NULL DEFAULT 1,
+                    cargado_en   TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                );
+
+                CREATE TABLE IF NOT EXISTS asistencias (
+                    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+                    empleado_id     INTEGER NOT NULL,
+                    supervisor_id   INTEGER,
+                    fecha           TEXT    NOT NULL,
+                    hora_entrada    TEXT    NOT NULL,
+                    estado          TEXT    NOT NULL DEFAULT 'presente',
+                    observaciones   TEXT,
+                    registrado_en   TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    UNIQUE(empleado_id, fecha),
+                    FOREIGN KEY (empleado_id)   REFERENCES empleados(id),
+                    FOREIGN KEY (supervisor_id) REFERENCES supervisores(id)
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_asist_fecha     ON asistencias(fecha);
+                CREATE INDEX IF NOT EXISTS idx_asist_empleado  ON asistencias(empleado_id);
+                CREATE INDEX IF NOT EXISTS idx_emp_dui         ON empleados(dui);
+                CREATE INDEX IF NOT EXISTS idx_emp_ruta        ON empleados(ruta);
+            """)
+            # Agregar columna supervisor si no existe (migracion en caliente)
+            cols = [r[1] for r in c.execute("PRAGMA table_info(empleados)").fetchall()]
+            if "supervisor" not in cols:
+                c.execute("ALTER TABLE empleados ADD COLUMN supervisor TEXT NOT NULL DEFAULT ''")
+            c.executescript("""
+            """)
+
+            # Supervisor por defecto si la tabla está vacía
+            if c.execute("SELECT COUNT(*) FROM supervisores").fetchone()[0] == 0:
+                c.execute(
+                    "INSERT INTO supervisores (usuario, contrasena, nombre, hora_limite)"
+                    " VALUES (?,?,?,?)",
+                    ("supervisor", _hash("sv2024"), "Supervisor General", "08:00"),
+                )
+
+    # ── Supervisores ──────────────────────────────────────────────────────────
+
+    def login(self, usuario: str, contrasena: str) -> Optional[dict]:
+        """Verifica credenciales. Retorna dict o None."""
+        with _open(self.path) as c:
+            row = c.execute(
+                "SELECT id, usuario, nombre, hora_limite"
+                " FROM supervisores WHERE usuario=? AND contrasena=? AND activo=1",
+                (usuario.strip(), _hash(contrasena)),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def supervisores(self) -> pd.DataFrame:
+        with _open(self.path) as c:
+            return pd.read_sql_query(
+                "SELECT id, usuario, nombre, hora_limite, activo FROM supervisores ORDER BY nombre", c
             )
-        ''')
-        
-        # Tabla de asistencias - SOLO ENTRADA MATINAL
-        cursor.execute('''
-            CREATE TABLE IF NOT EXISTS asistencias (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                empleado_id INTEGER,
-                fecha DATE NOT NULL,
-                hora_entrada TIME NOT NULL,
-                estado TEXT DEFAULT 'presente', -- presente, tardanza, ausente
-                observaciones TEXT,
-                FOREIGN KEY (empleado_id) REFERENCES empleados (id),
-                UNIQUE(empleado_id, fecha)
-            )
-        ''')
-        
-        conn.commit()
-        conn.close()
-    
-    def cargar_empleados_desde_excel(self, archivo_excel):
-        """Carga empleados desde el archivo HEADCOUNT.xlsx"""
+
+    def agregar_supervisor(self, usuario: str, contrasena: str,
+                           nombre: str, hora_limite: str = "08:00") -> tuple[bool, str]:
         try:
-            df = pd.read_excel(archivo_excel)
-            
-            # Filtrar solo empleados activos
-            df_activos = df[df['ESTATUS'] == 'ACTIVO'].copy()
-            
-            conn = sqlite3.connect(self.db_path)
-            cursor = conn.cursor()
-            
-            # Limpiar tabla antes de cargar
-            cursor.execute('DELETE FROM empleados')
-            
-            empleados_cargados = 0
-            for _, row in df_activos.iterrows():
-                # Usar las columnas del HEADCOUNT
-                nombre = row['NOMBRE COMPLETO EMPLEADO '].strip() if pd.notna(row['NOMBRE COMPLETO EMPLEADO ']) else 'Sin nombre'
-                ruta = row['RUTA'] if pd.notna(row['RUTA']) else 'Sin ruta'
-                posicion = row['PUESTO'] if pd.notna(row['PUESTO']) else 'Sin puesto'
-                contratista = row['CONTRATISTA'] if pd.notna(row['CONTRATISTA']) else 'Sin contratista'
-                
-                # Formatear DUI correctamente (9 dígitos con ceros iniciales)
-                dui_raw = row['DUI'] if pd.notna(row['DUI']) else None
-                if dui_raw:
-                    # Convertir a string y asegurar 9 dígitos
-                    dui = str(int(dui_raw)).zfill(9)
-                else:
-                    dui = None
-                
-                # Solo insertar si tiene DUI válido
-                if dui and len(dui) == 9:
-                    try:
-                        cursor.execute('''
-                            INSERT INTO empleados (nombre, ruta, posicion, contratista, dui)
-                            VALUES (?, ?, ?, ?, ?)
-                        ''', (nombre, ruta, posicion, contratista, dui))
-                        empleados_cargados += 1
-                    except sqlite3.IntegrityError:
-                        # Saltar DUI duplicados
-                        continue
-            
-            conn.commit()
-            conn.close()
-            return True, f"Se cargaron {empleados_cargados} empleados activos exitosamente"
-        
+            with _open(self.path) as c:
+                c.execute(
+                    "INSERT INTO supervisores (usuario, contrasena, nombre, hora_limite)"
+                    " VALUES (?,?,?,?)",
+                    (usuario.strip(), _hash(contrasena), nombre.strip(), hora_limite),
+                )
+            return True, f"Supervisor '{usuario}' creado correctamente."
+        except sqlite3.IntegrityError:
+            return False, f"El usuario '{usuario}' ya existe."
         except Exception as e:
-            return False, f"Error al cargar empleados: {str(e)}"
-    
-    def obtener_empleados(self):
-        """Obtiene todos los empleados activos"""
-        conn = sqlite3.connect(self.db_path)
-        df = pd.read_sql_query('''
-            SELECT * FROM empleados WHERE activo = 1
-            ORDER BY nombre
-        ''', conn)
-        conn.close()
-        return df
-    
-    def buscar_empleado_por_dui(self, dui):
-        """Busca un empleado por su DUI (acepta formato con o sin ceros iniciales)"""
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
-        
-        # Normalizar DUI a 9 dígitos
-        dui_normalizado = str(dui).strip().zfill(9)
-        
-        cursor.execute('''
-            SELECT * FROM empleados WHERE dui = ? AND activo = 1
-        ''', (dui_normalizado,))
-        empleado = cursor.fetchone()
-        conn.close()
-        
-        if empleado:
-            # Convertir a diccionario
-            columnas = ['id', 'nombre', 'ruta', 'posicion', 'contratista', 'dui', 'activo', 'fecha_registro']
-            return dict(zip(columnas, empleado))
-        return None
-    
-    def registrar_entrada(self, empleado_id, hora_entrada=None):
-        """Registra la entrada matinal de un empleado"""
-        if not hora_entrada:
-            hora_entrada = datetime.now().strftime("%H:%M:%S")
-        
-        fecha_actual = date.today()
-        
-        # Convertir hora_entrada a string si es un objeto time
-        if isinstance(hora_entrada, str):
-            hora_entrada_str = hora_entrada
-            hora_entrada_obj = datetime.strptime(hora_entrada, "%H:%M:%S").time()
-        elif hasattr(hora_entrada, 'strftime'):  # Es un objeto time
-            hora_entrada_str = hora_entrada.strftime("%H:%M:%S")
-            hora_entrada_obj = hora_entrada
+            return False, str(e)
+
+    def actualizar_supervisor(self, sv_id: int, nombre: str = None,
+                               hora_limite: str = None) -> tuple[bool, str]:
+        sets, vals = [], []
+        if nombre:      sets.append("nombre=?");      vals.append(nombre.strip())
+        if hora_limite: sets.append("hora_limite=?"); vals.append(hora_limite)
+        if not sets:
+            return False, "Sin cambios."
+        vals.append(sv_id)
+        with _open(self.path) as c:
+            c.execute(f"UPDATE supervisores SET {', '.join(sets)} WHERE id=?", vals)
+        return True, "Actualizado."
+
+    def cambiar_contrasena(self, sv_id: int,
+                           pwd_actual: str, pwd_nueva: str) -> tuple[bool, str]:
+        with _open(self.path) as c:
+            ok = c.execute(
+                "SELECT id FROM supervisores WHERE id=? AND contrasena=?",
+                (sv_id, _hash(pwd_actual)),
+            ).fetchone()
+            if not ok:
+                return False, "La contraseña actual es incorrecta."
+            c.execute(
+                "UPDATE supervisores SET contrasena=? WHERE id=?",
+                (_hash(pwd_nueva), sv_id),
+            )
+        return True, "Contraseña actualizada correctamente."
+
+    # ── Empleados ─────────────────────────────────────────────────────────────
+
+    def empleados(self) -> pd.DataFrame:
+        with _open(self.path) as c:
+            return pd.read_sql_query(
+                "SELECT * FROM empleados WHERE activo=1 ORDER BY nombre", c
+            )
+
+    def buscar_por_dui(self, dui: str) -> Optional[dict]:
+        norm = dui.strip().zfill(9)
+        with _open(self.path) as c:
+            row = c.execute(
+                "SELECT * FROM empleados WHERE dui=? AND activo=1", (norm,)
+            ).fetchone()
+        return dict(row) if row else None
+
+    def buscar_por_pin(self, pin: str) -> Optional[dict]:
+        with _open(self.path) as c:
+            row = c.execute(
+                "SELECT * FROM empleados WHERE pin=? AND activo=1", (pin.strip(),)
+            ).fetchone()
+        return dict(row) if row else None
+
+    def cargar_excel(self, path: str) -> tuple[bool, str]:
+        """
+        Importa empleados desde el HEADCOUNT.
+        Columnas conocidas:
+          RUTA · NOMBRE COMPLETO EMPLEADO (con espacio) · CONTRATISTA
+          DUI · PUESTO · ESTATUS · TIPO DE RUTA · PIN
+        """
+        try:
+            df = pd.read_excel(path, dtype=str)
+            # mapa nombre_normalizado → nombre_real
+            cmap = {c.strip().lower(): c for c in df.columns}
+
+            def col(*opts):
+                for o in opts:
+                    if o in cmap:
+                        return cmap[o]
+                return None
+
+            C_nombre    = col("nombre completo empleado", "nombre", "name")
+            C_ruta      = col("ruta", "route")
+            C_tipo_ruta = col("tipo de ruta", "tipo_ruta")
+            C_pos       = col("puesto", "posicion", "position", "cargo")
+            C_cont      = col("contratista", "contractor", "empresa")
+            C_dui       = col("dui")
+            C_estatus   = col("estatus", "status", "estado")
+            C_pin       = col("pin")
+            C_supervisor = col("nombre - supervisor", "supervisor", "jefe", "encargado")
+
+            faltantes = [n for n, v in [
+                ("NOMBRE COMPLETO EMPLEADO", C_nombre),
+                ("RUTA",                     C_ruta),
+                ("CONTRATISTA",              C_cont),
+                ("DUI",                      C_dui),
+            ] if v is None]
+            if faltantes:
+                return False, f"No se encontraron las columnas: {', '.join(faltantes)}"
+
+            # Filtrar solo ACTIVO
+            if C_estatus:
+                df = df[df[C_estatus].str.strip().str.upper() == "ACTIVO"].copy()
+
+            cargados = omitidos = 0
+            with _open(self.path) as c:
+                c.execute("DELETE FROM empleados")
+                for _, r in df.iterrows():
+                    def v(col_name):
+                        if col_name and pd.notna(r.get(col_name, None)):
+                            return str(r[col_name]).strip()
+                        return ""
+
+                    nombre      = v(C_nombre)       or "Sin nombre"
+                    ruta        = v(C_ruta)
+                    tipo_ruta   = v(C_tipo_ruta)
+                    posicion    = v(C_pos)           if C_pos        else ""
+                    contratista = v(C_cont)
+                    supervisor  = v(C_supervisor)    if C_supervisor else ""
+                    pin         = v(C_pin)           if C_pin        else None
+                    dui_raw     = v(C_dui)
+
+                    if not dui_raw:
+                        omitidos += 1
+                        continue
+
+                    # Normalizar DUI a 9 dígitos numéricos
+                    try:
+                        dui = str(int(float(dui_raw.replace("-", "").replace(" ", "")))).zfill(9)
+                    except Exception:
+                        dui = dui_raw.replace("-", "").replace(" ", "").zfill(9)
+
+                    if len(dui) != 9 or not dui.isdigit():
+                        omitidos += 1
+                        continue
+
+                    try:
+                        c.execute(
+                            "INSERT INTO empleados"
+                            " (nombre, ruta, tipo_ruta, posicion, contratista, supervisor, dui, pin)"
+                            " VALUES (?,?,?,?,?,?,?,?)",
+                            (nombre, ruta, tipo_ruta, posicion, contratista, supervisor, dui,
+                             pin if pin else None),
+                        )
+                        cargados += 1
+                    except sqlite3.IntegrityError:
+                        omitidos += 1
+
+            return True, f"✅ {cargados} empleados importados. {omitidos} omitidos."
+        except Exception as e:
+            return False, f"Error al leer el archivo: {e}"
+
+    # ── Asistencias ───────────────────────────────────────────────────────────
+
+    def registrar_entrada(self, empleado_id: int, hora_limite: str,
+                          supervisor_id: int = None,
+                          hora_entrada=None) -> tuple[bool, str]:
+        """
+        Registra entrada. hora_limite = 'HH:MM' del supervisor.
+        hora_entrada = None (usa hora actual), objeto time, o string 'HH:MM' / 'HH:MM:SS'.
+        """
+        ahora = datetime.now()
+
+        if hora_entrada is None:
+            hora_str = ahora.strftime("%H:%M:%S")
+            hora_obj = ahora.time()
+        elif hasattr(hora_entrada, "strftime"):
+            hora_str = hora_entrada.strftime("%H:%M:%S")
+            hora_obj = hora_entrada
         else:
-            hora_entrada_str = str(hora_entrada)
-            hora_entrada_obj = datetime.strptime(hora_entrada_str, "%H:%M:%S").time()
-        
-        # Determinar estado basado en la hora (8:15 AM es el límite)
-        hora_limite = datetime.strptime("08:15", "%H:%M").time()
-        estado = 'presente' if hora_entrada_obj <= hora_limite else 'tardanza'
-        
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
-        
-        # Verificar si ya existe un registro para hoy
-        cursor.execute('''
-            SELECT id FROM asistencias 
-            WHERE empleado_id = ? AND fecha = ?
-        ''', (empleado_id, fecha_actual))
-        
-        if cursor.fetchone():
-            conn.close()
-            return False, "Ya existe un registro de entrada para hoy"
-        
-        # Registrar entrada (guardar hora como string)
-        cursor.execute('''
-            INSERT INTO asistencias (empleado_id, fecha, hora_entrada, estado)
-            VALUES (?, ?, ?, ?)
-        ''', (empleado_id, fecha_actual, hora_entrada_str, estado))
-        
-        conn.commit()
-        conn.close()
-        return True, f"Entrada registrada exitosamente - Estado: {estado.upper()}"
-    
-    def buscar_empleado_por_qr(self, codigo_qr):
-        """Busca un empleado por su código QR"""
-        conn = sqlite3.connect(self.db_path)
-        df = pd.read_sql_query('''
-            SELECT * FROM empleados 
-            WHERE codigo_qr = ? AND activo = 1
-        ''', conn, params=[codigo_qr])
-        conn.close()
+            raw = str(hora_entrada).strip()
+            # soporta HH:MM y HH:MM:SS
+            fmt = "%H:%M:%S" if raw.count(":") == 2 else "%H:%M"
+            hora_str = datetime.strptime(raw, fmt).strftime("%H:%M:%S")
+            hora_obj = datetime.strptime(hora_str, "%H:%M:%S").time()
+
+        limite = datetime.strptime(hora_limite.strip(), "%H:%M").time()
+        estado = "presente" if hora_obj <= limite else "tardanza"
+        hoy    = str(date.today())
+
+        with _open(self.path) as c:
+            if c.execute(
+                "SELECT id FROM asistencias WHERE empleado_id=? AND fecha=?",
+                (empleado_id, hoy),
+            ).fetchone():
+                return False, "⚠️ Ya fue registrado hoy."
+
+            c.execute(
+                "INSERT INTO asistencias"
+                " (empleado_id, supervisor_id, fecha, hora_entrada, estado)"
+                " VALUES (?,?,?,?,?)",
+                (empleado_id, supervisor_id, hoy, hora_str, estado),
+            )
+
+        icono = "✅" if estado == "presente" else "⏰"
+        return True, f"{icono} Registrado — {hora_str[:5]} — {estado.upper()}"
+
+    # ── Consultas ─────────────────────────────────────────────────────────────
+
+    def asistencias(self, fecha_ini: date = None,
+                    fecha_fin: date = None) -> pd.DataFrame:
+        """
+        LEFT JOIN con filtros de fecha en el ON (no en WHERE).
+        Así todos los empleados aparecen, registrados o no.
+        """
+        with _open(self.path) as c:
+            if fecha_ini and fecha_fin:
+                sql = """
+                    SELECT
+                        e.id          AS empleado_id,
+                        e.nombre,
+                        e.ruta,
+                        e.tipo_ruta,
+                        e.posicion,
+                        e.contratista,
+                        e.dui,
+                        a.fecha,
+                        a.hora_entrada,
+                        a.estado,
+                        a.supervisor_id
+                    FROM empleados e
+                    LEFT JOIN asistencias a
+                        ON  e.id  = a.empleado_id
+                        AND a.fecha >= ?
+                        AND a.fecha <= ?
+                    WHERE e.activo = 1
+                    ORDER BY e.ruta, e.nombre
+                """
+                df = pd.read_sql_query(sql, c, params=[str(fecha_ini), str(fecha_fin)])
+            else:
+                sql = """
+                    SELECT
+                        e.id          AS empleado_id,
+                        e.nombre,
+                        e.ruta,
+                        e.tipo_ruta,
+                        e.posicion,
+                        e.contratista,
+                        e.dui,
+                        a.fecha,
+                        a.hora_entrada,
+                        a.estado,
+                        a.supervisor_id
+                    FROM empleados e
+                    LEFT JOIN asistencias a ON e.id = a.empleado_id
+                    WHERE e.activo = 1
+                    ORDER BY e.ruta, e.nombre
+                """
+                df = pd.read_sql_query(sql, c)
         return df
-    
-    def buscar_empleado_por_nombre(self, nombre_parcial):
-        """Busca empleados por nombre parcial"""
-        conn = sqlite3.connect(self.db_path)
-        df = pd.read_sql_query('''
-            SELECT * FROM empleados 
-            WHERE nombre LIKE ? AND activo = 1
-            ORDER BY nombre
-        ''', conn, params=[f'%{nombre_parcial}%'])
-        conn.close()
-        return df
-    
-    def obtener_estadisticas_por_ruta(self):
-        """Obtiene estadísticas de asistencias matinales por ruta"""
-        conn = sqlite3.connect(self.db_path)
-        
-        query = '''
-            SELECT 
-                e.ruta,
-                COUNT(DISTINCT e.id) as total_empleados,
-                COUNT(a.id) as total_registros,
-                SUM(CASE WHEN a.estado = 'presente' THEN 1 ELSE 0 END) as a_tiempo,
-                SUM(CASE WHEN a.estado = 'tardanza' THEN 1 ELSE 0 END) as tardanzas
-            FROM empleados e
-            LEFT JOIN asistencias a ON e.id = a.empleado_id
-            WHERE e.activo = 1
-            GROUP BY e.ruta
-            ORDER BY e.ruta
-        '''
-        
-        df = pd.read_sql_query(query, conn)
-        conn.close()
-        return df
-    
-    def obtener_estadisticas_por_contratista(self):
-        """Obtiene estadísticas de asistencias matinales por contratista"""
-        conn = sqlite3.connect(self.db_path)
-        
-        query = '''
-            SELECT 
-                e.contratista,
-                COUNT(DISTINCT e.id) as total_empleados,
-                COUNT(a.id) as total_registros,
-                SUM(CASE WHEN a.estado = 'presente' THEN 1 ELSE 0 END) as a_tiempo,
-                SUM(CASE WHEN a.estado = 'tardanza' THEN 1 ELSE 0 END) as tardanzas
-            FROM empleados e
-            LEFT JOIN asistencias a ON e.id = a.empleado_id
-            WHERE e.activo = 1
-            GROUP BY e.contratista
-            ORDER BY e.contratista
-        '''
-        
-        df = pd.read_sql_query(query, conn)
-        conn.close()
-        return df
-    
-    def obtener_asistencias_detalle(self, fecha_inicio=None, fecha_fin=None):
-        """Obtiene un reporte detallado de asistencias con DUI"""
-        conn = sqlite3.connect(self.db_path)
-        
-        query = '''
-            SELECT 
-                e.id as empleado_id,
-                e.nombre,
-                e.ruta,
-                e.posicion,
-                e.contratista,
-                e.dui,
-                a.fecha,
-                a.hora_entrada,
-                a.estado,
-                a.observaciones
-            FROM empleados e
-            LEFT JOIN asistencias a ON e.id = a.empleado_id
-            WHERE e.activo = 1
-        '''
-        
-        params = []
-        if fecha_inicio:
-            query += ' AND a.fecha >= ?'
-            params.append(fecha_inicio)
-        if fecha_fin:
-            query += ' AND a.fecha <= ?'
-            params.append(fecha_fin)
-            
-        query += ' ORDER BY a.fecha DESC, e.nombre'
-        
-        df = pd.read_sql_query(query, conn, params=params)
-        conn.close()
-        return df
-    
-    def generar_reporte_excel(self, fecha_inicio=None, fecha_fin=None):
-        """Genera un reporte completo en formato Excel"""
-        # Obtener todos los datos
-        df_asistencias = self.obtener_asistencias_detalle(fecha_inicio, fecha_fin)
-        df_estadisticas_ruta = self.obtener_estadisticas_por_ruta()
-        df_estadisticas_contratista = self.obtener_estadisticas_por_contratista()
-        df_empleados = self.obtener_empleados()
-        
-        # Crear buffer en memoria
-        buffer = BytesIO()
-        
-        # Crear archivo Excel con múltiples hojas
-        with pd.ExcelWriter(buffer, engine='openpyxl') as writer:
-            # Hoja 1: Asistencias detalladas
-            if not df_asistencias.empty:
-                df_asistencias.to_excel(writer, sheet_name='Asistencias_Detalle', index=False)
-            
-            # Hoja 2: Estadísticas por ruta
-            if not df_estadisticas_ruta.empty:
-                df_estadisticas_ruta.to_excel(writer, sheet_name='Estadisticas_Ruta', index=False)
-            
-            # Hoja 3: Estadísticas por contratista
-            if not df_estadisticas_contratista.empty:
-                df_estadisticas_contratista.to_excel(writer, sheet_name='Estadisticas_Contratista', index=False)
-            
-            # Hoja 4: Lista de empleados
-            if not df_empleados.empty:
-                df_empleados.to_excel(writer, sheet_name='Lista_Empleados', index=False)
-        
-        buffer.seek(0)
-        return buffer
-    
-    def generar_reporte_asistencias_excel(self, fecha_inicio=None, fecha_fin=None, filtros=None):
-        """Genera reporte específico de asistencias en Excel con filtros aplicados"""
-        df = self.obtener_asistencias_detalle(fecha_inicio, fecha_fin)
-        
-        # Aplicar filtros si se proporcionan
-        if filtros and not df.empty:
-            if 'ruta' in filtros and filtros['ruta'] != 'Todas':
-                df = df[df['ruta'] == filtros['ruta']]
-            if 'contratista' in filtros and filtros['contratista'] != 'Todos':
-                df = df[df['contratista'] == filtros['contratista']]
-            if 'estado' in filtros and filtros['estado'] != 'Todos':
-                df = df[df['estado'] == filtros['estado']]
-        
-        # Crear buffer en memoria
-        buffer = BytesIO()
-        
-        # Generar Excel
-        with pd.ExcelWriter(buffer, engine='openpyxl') as writer:
-            df.to_excel(writer, sheet_name='Reporte_Asistencias', index=False)
-            
-            # Opcional: agregar una hoja de resumen
-            if not df.empty:
-                resumen = {
-                    'Total Registros': [len(df)],
-                    'Presentes': [len(df[df['estado'] == 'presente'])],
-                    'Tardanzas': [len(df[df['estado'] == 'tardanza'])],
-                    'Ausentes': [len(df[df['estado'] == 'ausente'])],
-                    'Fecha Inicio': [fecha_inicio if fecha_inicio else 'N/A'],
-                    'Fecha Fin': [fecha_fin if fecha_fin else 'N/A']
-                }
-                df_resumen = pd.DataFrame(resumen)
-                df_resumen.to_excel(writer, sheet_name='Resumen', index=False)
-        
-        buffer.seek(0)
-        return buffer
+
+    def stats_ruta(self, fecha_ini: date = None, fecha_fin: date = None) -> pd.DataFrame:
+        if fecha_ini and fecha_fin:
+            join = "ON e.id = a.empleado_id AND a.fecha >= ? AND a.fecha <= ?"
+            params: list = [str(fecha_ini), str(fecha_fin)]
+        else:
+            join = "ON e.id = a.empleado_id"
+            params = []
+        with _open(self.path) as c:
+            return pd.read_sql_query(f"""
+                SELECT
+                    e.ruta                                                        AS Ruta,
+                    COUNT(DISTINCT e.id)                                          AS Empleados,
+                    COUNT(a.id)                                                   AS Registros,
+                    COALESCE(SUM(CASE WHEN a.estado='presente' THEN 1 END), 0)   AS A_tiempo,
+                    COALESCE(SUM(CASE WHEN a.estado='tardanza' THEN 1 END), 0)   AS Tardanzas
+                FROM empleados e
+                LEFT JOIN asistencias a {join}
+                WHERE e.activo = 1
+                GROUP BY e.ruta
+                ORDER BY e.ruta
+            """, c, params=params or None)
+
+    def stats_contratista(self, fecha_ini: date = None, fecha_fin: date = None) -> pd.DataFrame:
+        if fecha_ini and fecha_fin:
+            join = "ON e.id = a.empleado_id AND a.fecha >= ? AND a.fecha <= ?"
+            params: list = [str(fecha_ini), str(fecha_fin)]
+        else:
+            join = "ON e.id = a.empleado_id"
+            params = []
+        with _open(self.path) as c:
+            return pd.read_sql_query(f"""
+                SELECT
+                    e.contratista                                                 AS Contratista,
+                    COUNT(DISTINCT e.id)                                          AS Empleados,
+                    COUNT(a.id)                                                   AS Registros,
+                    COALESCE(SUM(CASE WHEN a.estado='presente' THEN 1 END), 0)   AS A_tiempo,
+                    COALESCE(SUM(CASE WHEN a.estado='tardanza' THEN 1 END), 0)   AS Tardanzas
+                FROM empleados e
+                LEFT JOIN asistencias a {join}
+                WHERE e.activo = 1
+                GROUP BY e.contratista
+                ORDER BY e.contratista
+            """, c, params=params or None)
+
+
+    # ── Consultas adicionales ─────────────────────────────────────────────────
+
+    def tendencia_semana(self) -> pd.DataFrame:
+        with _open(self.path) as c:
+            return pd.read_sql_query("""
+                SELECT
+                    a.fecha,
+                    COUNT(*) AS total,
+                    SUM(CASE WHEN a.estado='presente' THEN 1 ELSE 0 END) AS presentes,
+                    SUM(CASE WHEN a.estado='tardanza' THEN 1 ELSE 0 END) AS tardanzas
+                FROM asistencias a
+                WHERE a.fecha >= date('now', '-6 days')
+                GROUP BY a.fecha
+                ORDER BY a.fecha
+            """, c)
+
+    def top_tardanzas(self, top: int = 8) -> pd.DataFrame:
+        with _open(self.path) as c:
+            return pd.read_sql_query("""
+                SELECT
+                    e.nombre      AS Nombre,
+                    e.ruta        AS Ruta,
+                    e.contratista AS Contratista,
+                    COUNT(*)      AS Tardanzas,
+                    MAX(a.fecha)  AS Ultima_vez
+                FROM asistencias a
+                JOIN empleados e ON a.empleado_id = e.id
+                WHERE a.estado = 'tardanza'
+                GROUP BY a.empleado_id
+                ORDER BY Tardanzas DESC
+                LIMIT ?
+            """, c, params=[top])
+
+    def buscar_empleados(self, query: str) -> pd.DataFrame:
+        q = f"%{query.strip()}%"
+        with _open(self.path) as c:
+            return pd.read_sql_query(
+                "SELECT * FROM empleados"
+                " WHERE activo=1 AND (nombre LIKE ? OR dui LIKE ? OR ruta LIKE ? OR contratista LIKE ?)"
+                " ORDER BY nombre",
+                c, params=[q, q, q, q],
+            )
+
+    def editar_empleado(self, emp_id: int, **campos) -> tuple[bool, str]:
+        permitidos = {"nombre", "ruta", "tipo_ruta", "posicion", "contratista", "supervisor", "dui", "pin"}
+        sets, vals = [], []
+        for k, v in campos.items():
+            if k in permitidos:
+                sets.append(f"{k}=?")
+                vals.append(v)
+        if not sets:
+            return False, "Sin cambios."
+        vals.append(emp_id)
+        try:
+            with _open(self.path) as c:
+                c.execute(f"UPDATE empleados SET {', '.join(sets)} WHERE id=?", vals)
+            return True, "Empleado actualizado correctamente."
+        except sqlite3.IntegrityError:
+            return False, "El DUI ya existe en otro empleado."
+        except Exception as e:
+            return False, str(e)
+
+    def desactivar_empleado(self, emp_id: int) -> tuple[bool, str]:
+        with _open(self.path) as c:
+            c.execute("UPDATE empleados SET activo=0 WHERE id=?", (emp_id,))
+        return True, "Empleado desactivado."
+
+    def reactivar_empleado(self, emp_id: int) -> tuple[bool, str]:
+        with _open(self.path) as c:
+            c.execute("UPDATE empleados SET activo=1 WHERE id=?", (emp_id,))
+        return True, "Empleado reactivado."
+
+    def empleados_inactivos(self) -> pd.DataFrame:
+        with _open(self.path) as c:
+            return pd.read_sql_query(
+                "SELECT * FROM empleados WHERE activo=0 ORDER BY nombre", c
+            )
+
+    def eliminar_registro(self, asistencia_id: int) -> tuple[bool, str]:
+        with _open(self.path) as c:
+            c.execute("DELETE FROM asistencias WHERE id=?", (asistencia_id,))
+        return True, "Registro eliminado."
+
+    # -- Exportar Excel -------------------------------------------------------
+
+    def exportar_excel(self, fecha_ini: date = None, fecha_fin: date = None,
+                       filtros: dict = None) -> BytesIO:
+        df = self.asistencias(fecha_ini, fecha_fin)
+        registrados = df[df["hora_entrada"].notna()].copy()
+
+        if filtros:
+            for campo, valor, excluidos in [
+                ("ruta",        filtros.get("ruta"),        {"Todas", "Todas las rutas"}),
+                ("contratista", filtros.get("contratista"), {"Todos"}),
+                ("estado",      filtros.get("estado"),      {"Todos"}),
+            ]:
+                if valor and valor not in excluidos:
+                    registrados = registrados[registrados[campo] == valor]
+
+        buf = BytesIO()
+        with pd.ExcelWriter(buf, engine="openpyxl") as w:
+            registrados.to_excel(w, sheet_name="Asistencias", index=False)
+            self.stats_ruta().to_excel(w, sheet_name="Por_Ruta", index=False)
+            self.stats_contratista().to_excel(w, sheet_name="Por_Contratista", index=False)
+            self.empleados().to_excel(w, sheet_name="Empleados", index=False)
+        buf.seek(0)
+        return buf
