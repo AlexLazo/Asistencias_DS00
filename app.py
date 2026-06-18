@@ -3,6 +3,7 @@ app.py  ·  Sistema de Control de Asistencias v4
 Ejecutar: streamlit run app.py
 """
 import os, time, tempfile
+import streamlit.components.v1 as components
 from datetime import date, datetime, timedelta
 
 import pandas as pd
@@ -480,11 +481,8 @@ def p_dashboard():
         st.markdown("#### 📈 Tendencia — Ultimos 7 dias")
         df_w = db.tendencia_semana()
         if not df_w.empty:
-            fig = go.Figure()
-            fig.add_trace(go.Bar(x=df_w["fecha"], y=df_w["presentes"], name="A tiempo",  marker_color=_COL["presente"], opacity=.9))
-            fig.add_trace(go.Bar(x=df_w["fecha"], y=df_w["tardanzas"], name="Tardanzas", marker_color=_COL["tardanza"], opacity=.9))
-            _fig(fig, 270, barmode="stack", xaxis=dict(tickformat="%d/%m", tickangle=-25),
-                 yaxis=dict(title="Personas", gridcolor="#F0F4F8"))
+            df_w2 = df_w.rename(columns={"presentes": "presente", "tardanzas": "tardanza"})
+            fig = _area_trend(df_w2, h=270)
             st.plotly_chart(fig, use_container_width=True)
         else:
             st.info("Sin datos de los ultimos 7 dias.")
@@ -510,22 +508,17 @@ def p_dashboard():
         st.markdown("#### 🚌 Registros por Ruta")
         df_r = db.stats_ruta()
         if df_r["Registros"].sum() > 0:
-            fig = px.bar(df_r, x="Ruta", y=["A_tiempo","Tardanzas"], barmode="stack",
-                         color_discrete_map={"A_tiempo":_COL["presente"],"Tardanzas":_COL["tardanza"]})
-            _fig(fig, 300, xaxis=dict(tickangle=-30))
-            st.plotly_chart(fig, use_container_width=True)
+            fig = _hbar_stacked(df_r, "Ruta", h=300)
+            if fig: st.plotly_chart(fig, use_container_width=True)
         else:
             st.info("Sin registros aun.")
     with col2:
-        st.markdown("#### 🏢 Por Contratista")
+        st.markdown("#### 🏢 Distribucion por Contratista")
         df_c = db.stats_contratista()
+        df_c = df_c[df_c["Contratista"].str.strip().replace("0","").ne("")]
         if not df_c.empty and df_c["Empleados"].sum() > 0:
-            fig2 = px.pie(df_c, values="Empleados", names="Contratista",
-                          color_discrete_sequence=px.colors.qualitative.Set2, hole=0.46)
-            fig2.update_traces(textposition="inside", textinfo="percent+label",
-                               marker=dict(line=dict(color="white",width=2)))
-            _fig(fig2, 300, showlegend=False)
-            st.plotly_chart(fig2, use_container_width=True)
+            fig2 = _treemap_fig(df_c, "Contratista", "Empleados", h=300)
+            if fig2: st.plotly_chart(fig2, use_container_width=True)
         else:
             st.info("Sin datos de contratistas.")
 
@@ -538,6 +531,146 @@ def p_dashboard():
         st.dataframe(ds, use_container_width=True, hide_index=True)
     else:
         st.info("Aun no hay registros de entrada para hoy.")
+
+
+def _tab_modo_rapido(db, df_emp, ya_reg, limite, sv_id):
+    """Modo kiosco: un empleado a la vez, botón grande, pasa al siguiente solo."""
+
+    # ── Filtros compactos ──────────────────────────────────────────────────────
+    f1, f2, f3 = st.columns(3)
+    with f1:
+        rutas = ["Todas"] + sorted(df_emp["ruta"].dropna().unique().tolist())
+        f_ruta = st.selectbox("Ruta:", rutas, key="rp_ruta")
+    with f2:
+        sv_lista = ["Todos"]
+        if "supervisor" in df_emp.columns:
+            sv_lista += sorted(df_emp["supervisor"].dropna().replace("", "Sin asignar").unique().tolist())
+        f_sv = st.selectbox("Supervisor:", sv_lista, key="rp_sv")
+    with f3:
+        conts = ["Todos"] + sorted(df_emp["contratista"].dropna().unique().tolist())
+        f_cont = st.selectbox("Contratista:", conts, key="rp_cont")
+
+    # Aplicar filtros
+    df_f = df_emp.copy()
+    if f_ruta != "Todas": df_f = df_f[df_f["ruta"]        == f_ruta]
+    if f_sv   != "Todos": df_f = df_f[df_f["supervisor"]  == f_sv]
+    if f_cont != "Todos": df_f = df_f[df_f["contratista"] == f_cont]
+
+    pendientes = df_f[~df_f["id"].isin(ya_reg)].reset_index(drop=True)
+    total_f    = len(df_f)
+    registrados_f = total_f - len(pendientes)
+
+    # ── Barra de progreso ──────────────────────────────────────────────────────
+    pct = round(registrados_f / total_f * 100) if total_f > 0 else 0
+    col_b = "#10B981" if pct >= 85 else "#F59E0B" if pct >= 50 else "#3B82F6"
+    st.markdown(
+        f'<div style="background:#1E293B;border-radius:12px;padding:14px 20px;'
+        f'border:1px solid #334155;margin:12px 0 20px;">'
+        f'<div style="display:flex;justify-content:space-between;margin-bottom:8px;">'
+        f'<span style="color:#94A3B8;font-size:.85rem;">Progreso del grupo filtrado</span>'
+        f'<span style="color:{col_b};font-weight:800;font-size:1rem;">{pct}% · {registrados_f}/{total_f}</span>'
+        f'</div>'
+        f'<div style="background:#0F172A;border-radius:6px;height:8px;overflow:hidden;">'
+        f'<div style="background:{col_b};width:{pct}%;height:100%;border-radius:6px;'
+        f'box-shadow:0 0 8px {col_b}99;transition:width .4s;"></div></div>'
+        f'</div>', unsafe_allow_html=True)
+
+    if pendientes.empty:
+        st.markdown(
+            '<div style="background:#1E293B;border-radius:20px;padding:60px 40px;'
+            'text-align:center;border:1px solid #334155;margin-top:20px;">'
+            '<div style="font-size:4rem;margin-bottom:16px;">🎉</div>'
+            '<div style="font-size:1.4rem;font-weight:800;color:#10B981;margin-bottom:8px;">¡Todos registrados!</div>'
+            '<div style="color:#64748B;font-size:.9rem;">No quedan empleados pendientes con estos filtros.</div>'
+            '</div>', unsafe_allow_html=True)
+        return
+
+    # ── Empleado actual ────────────────────────────────────────────────────────
+    # Indice persistente por combinacion de filtros
+    key_idx = f"rp_idx_{f_ruta}_{f_sv}_{f_cont}"
+    if key_idx not in st.session_state:
+        st.session_state[key_idx] = 0
+    idx = st.session_state[key_idx] % len(pendientes)
+    emp = pendientes.iloc[idx]
+
+    ini     = emp["nombre"][0].upper()
+    nombre  = emp["nombre"]
+    dui     = emp.get("dui", "—")
+    ruta    = emp.get("ruta", "—") or "—"
+    cont    = emp.get("contratista", "—") or "—"
+    puesto  = emp.get("posicion", "—") or "—"
+    sv_nom  = emp.get("supervisor", "") or "—"
+    num     = idx + 1
+    total_p = len(pendientes)
+
+    st.markdown(
+        f'<div style="background:linear-gradient(135deg,#1E293B,#162032);'
+        f'border:1px solid #334155;border-radius:24px;padding:36px 40px;'
+        f'max-width:680px;margin:0 auto;box-shadow:0 8px 32px rgba(0,0,0,.4);">'
+
+        # Contador
+        f'<div style="text-align:center;color:#475569;font-size:.8rem;font-weight:700;'
+        f'text-transform:uppercase;letter-spacing:1px;margin-bottom:24px;">'
+        f'Empleado {num} de {total_p} pendientes</div>'
+
+        # Avatar + nombre
+        f'<div style="display:flex;align-items:center;gap:20px;margin-bottom:24px;">'
+        f'<div style="width:72px;height:72px;flex-shrink:0;'
+        f'background:linear-gradient(135deg,#3B82F6,#1D4ED8);border-radius:20px;'
+        f'display:flex;align-items:center;justify-content:center;'
+        f'font-size:2rem;font-weight:900;color:#fff;'
+        f'box-shadow:0 4px 16px rgba(59,130,246,.4);">{ini}</div>'
+        f'<div>'
+        f'<div style="font-size:1.3rem;font-weight:800;color:#F1F5F9;line-height:1.2;">{nombre}</div>'
+        f'<div style="color:#64748B;font-size:.85rem;margin-top:4px;">DUI: {dui}</div>'
+        f'</div></div>'
+
+        # Detalles en chips
+        f'<div style="display:flex;flex-wrap:wrap;gap:10px;margin-bottom:28px;">'
+        f'<span style="background:#0F172A;color:#94A3B8;padding:6px 14px;border-radius:20px;font-size:.8rem;border:1px solid #334155;">🚌 {ruta}</span>'
+        f'<span style="background:#0F172A;color:#94A3B8;padding:6px 14px;border-radius:20px;font-size:.8rem;border:1px solid #334155;">🏢 {cont}</span>'
+        f'<span style="background:#0F172A;color:#94A3B8;padding:6px 14px;border-radius:20px;font-size:.8rem;border:1px solid #334155;">💼 {puesto}</span>'
+        f'<span style="background:#0F172A;color:#94A3B8;padding:6px 14px;border-radius:20px;font-size:.8rem;border:1px solid #334155;">👤 {sv_nom}</span>'
+        f'</div>'
+        f'</div>', unsafe_allow_html=True)
+
+    # ── Botones de accion ──────────────────────────────────────────────────────
+    sep()
+    bc1, bc2, bc3 = st.columns([1, 2, 1])
+    with bc1:
+        if st.button("⏮ Anterior", use_container_width=True, key="rp_prev"):
+            st.session_state[key_idx] = (idx - 1) % len(pendientes)
+            st.rerun()
+    with bc2:
+        if st.button("✅  Registrar entrada", type="primary", use_container_width=True, key="rp_reg"):
+            ok, msg = db.registrar_entrada(int(emp["id"]), limite, sv_id)
+            if ok:
+                # No avanzar el indice: el siguiente pendiente tomara este lugar
+                st.toast(f"✅ {nombre}")
+                st.rerun()
+            else:
+                st.error(msg)
+    with bc3:
+        if st.button("Saltar ⏭", use_container_width=True, key="rp_next"):
+            st.session_state[key_idx] = (idx + 1) % len(pendientes)
+            st.rerun()
+
+    # Minilista de los siguientes pendientes
+    sep()
+    if len(pendientes) > 1:
+        siguientes = pendientes.iloc[(idx + 1):(idx + 4)]
+        if not siguientes.empty:
+            st.markdown("<div style='color:#475569;font-size:.75rem;font-weight:700;text-transform:uppercase;letter-spacing:.5px;margin-bottom:8px;'>Proximos</div>", unsafe_allow_html=True)
+            for _, s in siguientes.iterrows():
+                st.markdown(
+                    f'<div style="background:#1E293B;border-radius:10px;padding:10px 14px;'
+                    f'margin-bottom:4px;border:1px solid #273548;display:flex;align-items:center;gap:10px;">'
+                    f'<div style="width:30px;height:30px;background:#273548;border-radius:8px;'
+                    f'display:flex;align-items:center;justify-content:center;color:#94A3B8;'
+                    f'font-weight:700;font-size:.85rem;flex-shrink:0;">{s["nombre"][0].upper()}</div>'
+                    f'<div style="color:#CBD5E1;font-size:.85rem;font-weight:500;">{s["nombre"]}</div>'
+                    f'<div style="color:#475569;font-size:.78rem;margin-left:auto;">{s.get("ruta","")}</div>'
+                    f'</div>', unsafe_allow_html=True)
 
 
 def p_registro():
@@ -564,7 +697,7 @@ def p_registro():
     c3.metric("Hora limite", limite)
     sep()
 
-    tab_dui, tab_pin, tab_lista = st.tabs(["🔍  Buscar por DUI", "🔢  Buscar por PIN", "📋  Lista de empleados"])
+    tab_dui, tab_pin, tab_rapido, tab_lista = st.tabs(["🔍  Buscar por DUI", "🔢  Buscar por PIN", "⚡  Modo Rápido", "📋  Lista completa"])
 
     with tab_dui:
         st.markdown("**Ingresa el DUI del empleado (9 digitos)**")
@@ -630,6 +763,9 @@ def p_registro():
             else:
                 st.error("No se encontro ningun empleado con ese PIN.")
 
+    with tab_rapido:
+        _tab_modo_rapido(db, df_emp, ya_reg, limite, sv_id)
+
     with tab_lista:
         cf1, cf2, cf3, cf4 = st.columns([2, 2, 2, 1])
         with cf1:
@@ -654,224 +790,514 @@ def p_registro():
         if f_sv   != "Todos": df_f = df_f[df_f["supervisor"]  == f_sv]
         if solo_p:            df_f = df_f[~df_f["id"].isin(ya_reg)]
 
-        pend_f = df_f[~df_f["id"].isin(ya_reg)]
-        st.caption(f"**{len(df_f)}** mostrados  ·  **{len(pend_f)}** pendientes  ·  **{len(ya_reg)}** registrados hoy")
+        pend_f        = df_f[~df_f["id"].isin(ya_reg)]
+        pendientes_ids = pend_f["id"].tolist()
+
+        # ── Procesar flags ANTES de renderizar checkboxes ──────────────────────
+        if st.session_state.pop("_flag_sel_all", False):
+            for eid in pendientes_ids:
+                st.session_state[f"chk_{eid}"] = True
+        if st.session_state.pop("_flag_desel_all", False):
+            for eid in pendientes_ids:
+                st.session_state[f"chk_{eid}"] = False
+
+        # ── Barra de acciones rápidas ──────────────────────────────────────────
+        ba1, ba2, ba3, ba4 = st.columns([2, 2, 2, 2])
+        with ba1:
+            st.caption(f"**{len(df_f)}** mostrados  ·  **{len(pend_f)}** pendientes  ·  **{len(ya_reg)}** registrados hoy")
+        with ba2:
+            if st.button("☑️ Seleccionar todos", use_container_width=True, key="sel_todos_btn"):
+                st.session_state["_flag_sel_all"] = True
+                st.rerun()
+        with ba3:
+            if st.button("⬜ Deseleccionar todos", use_container_width=True, key="desel_todos_btn"):
+                st.session_state["_flag_desel_all"] = True
+                st.rerun()
+        with ba4:
+            if st.button("⚡ Registrar todos pendientes", type="primary", use_container_width=True, key="reg_todos_btn"):
+                ok_c = err_c = 0
+                for eid in pendientes_ids:
+                    ok, _ = db.registrar_entrada(eid, limite, sv_id)
+                    if ok: ok_c += 1
+                    else:  err_c += 1
+                if ok_c: st.success(f"✅ {ok_c} empleados registrados.")
+                if err_c: st.warning(f"{err_c} ya tenian registro.")
+                time.sleep(.6); st.rerun()
 
         if df_f.empty:
             st.info("No hay empleados con esos filtros.")
             return
 
-        with st.form("form_lista"):
-            hdr = st.columns([.5, 3, 2, 2.5, 2, 2])
-            for h, col in zip(["","Nombre","Ruta","Contratista","DUI","Estado"], hdr):
-                col.markdown(f"**{h}**")
-            st.markdown("<hr style='margin:6px 0 10px;'>", unsafe_allow_html=True)
+        sep()
 
-            sel = []
-            for _, emp in df_f.iterrows():
-                ya   = emp["id"] in ya_reg
-                cols = st.columns([.5, 3, 2, 2.5, 2, 2])
-                with cols[0]:
-                    if not ya:
-                        if st.checkbox("", key=f"chk_{emp['id']}"): sel.append(emp["id"])
-                    else:
-                        st.markdown("✅")
-                cols[1].write(emp["nombre"])
-                cols[2].write(emp["ruta"])
-                cols[3].write(emp["contratista"])
-                cols[4].write(emp["dui"])
-                with cols[5]:
-                    if ya:
-                        st.markdown('<span style="background:#D1FAE5;color:#065F46;padding:3px 10px;border-radius:20px;font-size:.75rem;font-weight:700;">Registrado</span>', unsafe_allow_html=True)
-                    else:
-                        st.markdown('<span style="background:#FEF3C7;color:#92400E;padding:3px 10px;border-radius:20px;font-size:.75rem;font-weight:700;">Pendiente</span>', unsafe_allow_html=True)
+        # ── Encabezado de tabla ────────────────────────────────────────────────
+        hdr = st.columns([.4, 3.2, 2, 2.5, 1.8, 1.6])
+        for h, c in zip(["", "Nombre", "Ruta", "Contratista", "DUI", "Accion"], hdr):
+            c.markdown(f"<div style='font-size:.75rem;font-weight:700;color:#64748B;text-transform:uppercase;letter-spacing:.5px;padding:0 4px;'>{h}</div>", unsafe_allow_html=True)
+        st.markdown("<div style='height:1px;background:#334155;margin:6px 0 4px;'></div>", unsafe_allow_html=True)
 
-            st.markdown("<hr style='margin:10px 0;'>", unsafe_allow_html=True)
-            ca, cb2 = st.columns([1, 2])
-            with ca:  todos = st.form_submit_button("Registrar todos pendientes", use_container_width=True)
-            with cb2: reg   = st.form_submit_button("✅ Registrar seleccionados", type="primary", use_container_width=True)
+        # ── Filas ──────────────────────────────────────────────────────────────
+        sel_bulk = []
+        for _, emp in df_f.iterrows():
+            ya   = emp["id"] in ya_reg
+            cols = st.columns([.4, 3.2, 2, 2.5, 1.8, 1.6])
 
-        if todos:
-            ids  = df_f[~df_f["id"].isin(ya_reg)]["id"].tolist()
-            ok_c = err_c = 0
-            for eid in ids:
-                ok, _ = db.registrar_entrada(eid, limite, sv_id)
-                if ok: ok_c += 1
-                else:  err_c += 1
-            if ok_c:  st.success(f"{ok_c} empleados registrados.")
-            if err_c: st.warning(f"{err_c} ya tenian registro.")
-            time.sleep(.8); st.rerun()
+            with cols[0]:
+                if not ya:
+                    if st.checkbox("", key=f"chk_{emp['id']}"):
+                        sel_bulk.append(emp["id"])
+                else:
+                    st.markdown("<div style='padding:8px 4px;color:#10B981;font-size:1.1rem;'>✅</div>", unsafe_allow_html=True)
 
-        if reg:
-            if sel:
-                ok_c = err_c = 0
-                for eid in sel:
-                    ok, _ = db.registrar_entrada(eid, limite, sv_id)
-                    if ok: ok_c += 1
-                    else:  err_c += 1
-                if ok_c:  st.success(f"{ok_c} empleados registrados.")
-                if err_c: st.warning(f"{err_c} ya tenian registro.")
-                time.sleep(.8); st.rerun()
-            else:
-                st.warning("Selecciona al menos un empleado.")
+            cols[1].markdown(f"<div style='padding:6px 4px;font-size:.88rem;color:#F1F5F9;font-weight:500;'>{emp['nombre']}</div>", unsafe_allow_html=True)
+            cols[2].markdown(f"<div style='padding:6px 4px;font-size:.82rem;color:#94A3B8;'>{emp.get('ruta','')}</div>", unsafe_allow_html=True)
+            cols[3].markdown(f"<div style='padding:6px 4px;font-size:.82rem;color:#94A3B8;'>{emp.get('contratista','')}</div>", unsafe_allow_html=True)
+            cols[4].markdown(f"<div style='padding:6px 4px;font-size:.82rem;color:#94A3B8;'>{emp.get('dui','')}</div>", unsafe_allow_html=True)
+
+            with cols[5]:
+                if not ya:
+                    if st.button("✅", key=f"reg1_{emp['id']}", help=f"Registrar a {emp['nombre']} ahora"):
+                        ok, msg = db.registrar_entrada(emp["id"], limite, sv_id)
+                        if ok:
+                            st.session_state["_ultimo_reg"]  = emp["nombre"]
+                            st.session_state["_scroll_down"] = True
+                            st.rerun()
+                        else:
+                            st.error(msg)
+                else:
+                    st.markdown("<div style='padding:6px 4px;font-size:.75rem;color:#10B981;font-weight:600;'>Registrado</div>", unsafe_allow_html=True)
+
+            st.markdown("<div style='height:1px;background:#1E293B;margin:1px 0;'></div>", unsafe_allow_html=True)
+
+        # ── Acciones sobre seleccionados ───────────────────────────────────────
+        if sel_bulk:
+            sep()
+            c1, c2 = st.columns([3, 1])
+            c1.markdown(f"<div style='padding:10px 0;color:#94A3B8;font-size:.88rem;'><b style='color:#F1F5F9;'>{len(sel_bulk)}</b> empleados seleccionados</div>", unsafe_allow_html=True)
+            with c2:
+                if st.button("✅ Registrar seleccionados", type="primary", use_container_width=True, key="reg_sel_btn"):
+                    ok_c = err_c = 0
+                    for eid in sel_bulk:
+                        ok, _ = db.registrar_entrada(eid, limite, sv_id)
+                        if ok: ok_c += 1
+                        else:  err_c += 1
+                    st.session_state["_flag_desel_all"] = True
+                    if ok_c: st.success(f"✅ {ok_c} empleados registrados.")
+                    if err_c: st.warning(f"{err_c} ya tenian registro.")
+                    time.sleep(.6); st.rerun()
+
+        # Toast + auto-scroll al fondo tras registrar con botón rápido
+        if st.session_state.get("_ultimo_reg"):
+            st.toast(f"✅ {st.session_state.pop('_ultimo_reg')} registrado")
+        if st.session_state.pop("_scroll_down", False):
+            components.html("""
+            <script>
+                // Espera a que Streamlit termine de renderizar y hace scroll al fondo
+                setTimeout(function() {
+                    var main = window.parent.document.querySelector('[data-testid="stAppViewBlockContainer"]');
+                    if (main) main.scrollTop = main.scrollHeight;
+                }, 120);
+            </script>
+            """, height=0)
+
+
+def _hbar_stacked(df, y_col, h=None):
+    """Barras horizontales apiladas A_tiempo/Tardanzas, ordenadas por total."""
+    df = df[(df["A_tiempo"] > 0) | (df["Tardanzas"] > 0)].copy()
+    if df.empty:
+        return None
+    df["_total"] = df["A_tiempo"] + df["Tardanzas"]
+    df = df.sort_values("_total", ascending=True)
+    n = len(df)
+    if h is None:
+        h = max(300, 60 + n * 46)
+    fig = go.Figure()
+    fig.add_trace(go.Bar(
+        y=df[y_col], x=df["A_tiempo"], name="A tiempo",
+        orientation="h", marker_color=_COL["presente"], marker_line_width=0,
+        hovertemplate="<b>%{y}</b><br>A tiempo: <b>%{x}</b><extra></extra>",
+    ))
+    fig.add_trace(go.Bar(
+        y=df[y_col], x=df["Tardanzas"], name="Tardanzas",
+        orientation="h", marker_color=_COL["tardanza"], marker_line_width=0,
+        hovertemplate="<b>%{y}</b><br>Tardanzas: <b>%{x}</b><extra></extra>",
+    ))
+    _fig(fig, h, barmode="stack",
+         xaxis=dict(title="Personas", tickfont=dict(size=10)),
+         yaxis=dict(title=None, tickfont=dict(size=10.5, color="#E2E8F0"), automargin=True))
+    return fig
+
+
+def _lollipop_pct(df, y_col, h=None):
+    """Lollipop horizontal de % puntualidad por grupo."""
+    df = df[df["Registros"] > 0].copy()
+    if df.empty:
+        return None
+    df["Pct"] = (df["A_tiempo"] / df["Registros"] * 100).round(1)
+    df = df.sort_values("Pct", ascending=True)
+    n = len(df)
+    if h is None:
+        h = max(300, 60 + n * 46)
+    colors = ["#10B981" if p >= 80 else "#F59E0B" if p >= 60 else "#EF4444" for p in df["Pct"]]
+    y_idx  = list(range(n))
+    fig    = go.Figure()
+    for i, (_, row) in enumerate(df.iterrows()):
+        fig.add_shape(type="line",
+            x0=0, x1=row["Pct"], y0=i, y1=i,
+            line=dict(color=colors[i], width=2.5))
+    fig.add_trace(go.Scatter(
+        x=df["Pct"], y=y_idx,
+        mode="markers+text",
+        marker=dict(size=15, color=colors, line=dict(color="#0F172A", width=2)),
+        text=[f"{p:.0f}%" for p in df["Pct"]],
+        textposition="middle right",
+        textfont=dict(size=10, color="#F1F5F9"),
+        customdata=df[y_col],
+        hovertemplate="<b>%{customdata}</b><br>Puntualidad: <b>%{x:.1f}%</b><extra></extra>",
+        showlegend=False,
+    ))
+    avg = df["Pct"].mean()
+    fig.add_vline(x=avg, line_dash="dot", line_color="#64748B", line_width=1.5,
+                  annotation_text=f"Prom {avg:.0f}%",
+                  annotation_position="top right",
+                  annotation_font=dict(size=10, color="#94A3B8"))
+    _fig(fig, h,
+         xaxis=dict(title="% Puntualidad", range=[0, 125], tickfont=dict(size=10),
+                    ticksuffix="%"),
+         yaxis=dict(title=None, tickvals=y_idx, ticktext=df[y_col].tolist(),
+                    tickfont=dict(size=10.5, color="#E2E8F0"), automargin=True))
+    return fig
+
+
+def _area_trend(por_dia, h=380):
+    """Area chart apilada para tendencia diaria, con linea de promedio."""
+    fig = go.Figure()
+    fig.add_trace(go.Scatter(
+        x=por_dia["fecha"], y=por_dia["tardanza"],
+        name="Tardanzas", stackgroup="one", mode="lines",
+        line=dict(color="#F59E0B", width=0),
+        fillcolor="rgba(245,158,11,0.65)",
+        hovertemplate="<b>%{x|%d/%m/%Y}</b><br>Tardanzas: <b>%{y}</b><extra></extra>",
+    ))
+    fig.add_trace(go.Scatter(
+        x=por_dia["fecha"], y=por_dia["presente"],
+        name="A tiempo", stackgroup="one", mode="lines",
+        line=dict(color="#10B981", width=0),
+        fillcolor="rgba(16,185,129,0.65)",
+        hovertemplate="<b>%{x|%d/%m/%Y}</b><br>A tiempo: <b>%{y}</b><extra></extra>",
+    ))
+    total = (por_dia["presente"] + por_dia["tardanza"])
+    avg   = total.mean()
+    fig.add_hline(y=avg, line_dash="dot", line_color="#64748B", line_width=1.5,
+                  annotation_text=f"Prom {avg:.0f} /dia",
+                  annotation_position="top left",
+                  annotation_font=dict(size=10, color="#94A3B8"))
+    _fig(fig, h,
+         xaxis=dict(title=None, tickformat="%d/%m", tickfont=dict(size=11)),
+         yaxis=dict(title="Personas", tickfont=dict(size=11)))
+    return fig
+
+
+def _treemap_fig(df, label_col, value_col, h=360):
+    """Treemap de distribucion de empleados por agrupacion."""
+    df = df[df[value_col] > 0].copy()
+    if df.empty:
+        return None
+    blues = ["#1E3A5F","#1D4ED8","#2563EB","#3B82F6","#60A5FA","#93C5FD","#BFDBFE","#DBEAFE"]
+    fig = go.Figure(go.Treemap(
+        labels=df[label_col],
+        values=df[value_col],
+        parents=[""] * len(df),
+        textinfo="label+value+percent root",
+        textfont=dict(size=13, color="#F1F5F9"),
+        marker=dict(
+            colors=df[value_col],
+            colorscale=[[i/(len(blues)-1), c] for i,c in enumerate(blues)],
+            line=dict(width=2, color="#0F172A"),
+        ),
+        hovertemplate="<b>%{label}</b><br>Empleados: <b>%{value}</b><br>(%{percentRoot:.1%})<extra></extra>",
+    ))
+    fig.update_layout(height=h, **{**_LAY, "margin": dict(t=10, b=10, l=10, r=10)})
+    return fig
 
 
 def p_reportes():
     db = get_db()
     cabecera("📊", "Reportes y Analisis", "Estadisticas por periodo, ruta, contratista y supervisor")
 
-    cf1, cf2, cf3, cf4 = st.columns([2, 2, 2, 1])
+    # ── Filtros globales ──────────────────────────────────────────────────────
+    cf1, cf2, cf3 = st.columns([2, 2, 1])
     with cf1: fi = st.date_input("Desde:", value=date.today() - timedelta(days=30))
     with cf2: ff = st.date_input("Hasta:", value=date.today())
     with cf3:
-        df_sv   = db.supervisores()
-        sv_opts = ["Todos"] + df_sv["nombre"].tolist()
-        sv_sel  = st.selectbox("Supervisor:", sv_opts, key="rep_sv")
-    with cf4:
         st.markdown("<br>", unsafe_allow_html=True)
-        gen = st.button("📥 Excel", type="primary", use_container_width=True)
+        if st.button("📥 Exportar Excel", type="primary", use_container_width=True):
+            buf = db.exportar_excel(fi, ff)
+            st.download_button("⬇️ Descargar", data=buf,
+                               file_name=f"reporte_{fi}_{ff}.xlsx",
+                               mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    sep()
 
-    if gen:
-        buf = db.exportar_excel(fi, ff)
-        st.download_button("⬇️ Descargar Excel", data=buf,
-                           file_name=f"reporte_{fi}_{ff}.xlsx",
-                           mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
-
+    # ── Datos base ────────────────────────────────────────────────────────────
     df_all = db.asistencias(fi, ff)
     df_reg = df_all[df_all["hora_entrada"].notna()].copy()
+    df_r   = db.stats_ruta(fi, ff)
+    df_c   = db.stats_contratista(fi, ff)
+    df_sv  = db.stats_supervisor_hc(fi, ff)
+    df_hor = db.distribucion_horaria(fi, ff)
 
-    # Filtrar por supervisor si se selecciono uno
-    if sv_sel != "Todos":
-        row = df_sv[df_sv["nombre"] == sv_sel]
-        if not row.empty:
-            sv_id_filtro = int(row.iloc[0]["id"])
-            df_reg = df_reg[df_reg["supervisor_id"] == sv_id_filtro]
+    # Filtrar contratistas invalidos (vacios o "0")
+    df_c = df_c[df_c["Contratista"].str.strip().replace("0","").ne("")]
 
-    df_r = db.stats_ruta(fi, ff)
-    df_c = db.stats_contratista(fi, ff)
+    total_reg  = len(df_reg)
+    a_tiempo   = int((df_reg["estado"] == "presente").sum()) if not df_reg.empty else 0
+    tardanzas  = int((df_reg["estado"] == "tardanza").sum()) if not df_reg.empty else 0
+    pct_punt   = round(a_tiempo / total_reg * 100, 1) if total_reg > 0 else 0
 
-    tab1, tab2, tab3, tab4, tab5 = st.tabs(
-        ["📈 Tendencia", "🚌 Por Ruta", "🏢 Por Contratista", "📋 Detalle", "🏆 Ranking"])
+    tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs([
+        "📈 Tendencia", "👤 Por Supervisor", "🚌 Por Ruta",
+        "🏢 Por Contratista", "📋 Detalle", "🏆 Ranking"
+    ])
 
+    # ── TAB 1: Tendencia ──────────────────────────────────────────────────────
     with tab1:
+        c1,c2,c3,c4 = st.columns(4)
+        c1.metric("Total registros",   total_reg)
+        c2.metric("A tiempo",  a_tiempo)
+        c3.metric("Tardanzas", tardanzas,
+                  delta=f"+{tardanzas}" if tardanzas else None,
+                  delta_color="inverse" if tardanzas else "off")
+        c4.metric("Puntualidad", f"{pct_punt}%",
+                  delta_color="normal" if pct_punt >= 80 else "inverse")
+        sep()
+
         if not df_reg.empty:
             df_t = df_reg.copy()
             df_t["fecha"] = pd.to_datetime(df_t["fecha"])
-            por_dia = df_t.groupby(["fecha","estado"]).size().reset_index(name="n")
-            fig = px.bar(por_dia, x="fecha", y="n", color="estado", barmode="stack",
-                         color_discrete_map={"presente":_COL["presente"],"tardanza":_COL["tardanza"]},
-                         labels={"n":"Personas","fecha":"Fecha","estado":"Estado"})
-            _fig(fig, 360, xaxis=dict(tickformat="%d/%m", title=None),
-                 yaxis=dict(title="Personas", gridcolor="#F0F4F8"))
+            por_dia = (df_t.groupby(["fecha","estado"]).size().reset_index(name="n")
+                         .pivot(index="fecha", columns="estado", values="n").fillna(0).reset_index())
+            por_dia.columns.name = None
+            if "presente" not in por_dia.columns: por_dia["presente"] = 0
+            if "tardanza" not in por_dia.columns: por_dia["tardanza"] = 0
+
+            st.markdown("#### 📈 Asistencia diaria")
+            fig = _area_trend(por_dia, h=390)
             st.plotly_chart(fig, use_container_width=True)
-            sep()
-            c1,c2,c3,c4 = st.columns(4)
-            c1.metric("Total registros",   len(df_reg))
-            c2.metric("A tiempo",  int((df_reg["estado"]=="presente").sum()))
-            c3.metric("Tardanzas", int((df_reg["estado"]=="tardanza").sum()))
-            c4.metric("Dias con registro", df_reg["fecha"].nunique())
-        else:
-            st.info("Sin registros para el periodo y filtros seleccionados.")
 
-    with tab2:
-        if df_r["Registros"].sum() > 0:
-            c1,c2 = st.columns(2)
-            with c1:
-                fig = px.bar(df_r, x="Ruta", y=["A_tiempo","Tardanzas"], barmode="stack",
-                             color_discrete_map={"A_tiempo":_COL["presente"],"Tardanzas":_COL["tardanza"]})
-                _fig(fig, 340, xaxis=dict(tickangle=-30)); st.plotly_chart(fig, use_container_width=True)
-            with c2:
-                df_r2 = df_r.copy()
-                df_r2["Puntualidad %"] = (df_r2["A_tiempo"]/df_r2["Registros"].replace(0,1)*100).round(1)
-                fig2 = px.bar(df_r2, x="Ruta", y="Puntualidad %",
-                              color="Puntualidad %", color_continuous_scale=["#EF4444","#F59E0B","#10B981"],
-                              range_color=[0,100], text="Puntualidad %")
-                fig2.update_traces(texttemplate="%{text:.1f}%", textposition="outside")
-                _fig(fig2, 340, showlegend=False, coloraxis_showscale=False, xaxis=dict(tickangle=-30))
+            # Distribucion horaria
+            if not df_hor.empty:
+                sep()
+                st.markdown("#### 🕐 Distribucion horaria de llegadas")
+                df_h2 = df_hor.copy()
+                df_h2["Hora_label"] = df_h2["Hora"].apply(lambda hh: f"{hh:02d}:00")
+                # Lollipop horario
+                n_h = len(df_h2)
+                fig2 = go.Figure()
+                totales_h = df_h2["A_tiempo"] + df_h2["Tardanzas"]
+                for i, (_, row) in enumerate(df_h2.iterrows()):
+                    fig2.add_shape(type="line",
+                        x0=row["Hora_label"], x1=row["Hora_label"],
+                        y0=0, y1=row["A_tiempo"] + row["Tardanzas"],
+                        line=dict(color="#3B82F6", width=3))
+                fig2.add_trace(go.Scatter(
+                    x=df_h2["Hora_label"], y=totales_h,
+                    mode="markers",
+                    marker=dict(size=14, color="#3B82F6", line=dict(color="#0F172A", width=2)),
+                    hovertemplate="<b>%{x}</b><br>Total: <b>%{y}</b><extra></extra>",
+                    showlegend=False,
+                ))
+                fig2.add_trace(go.Bar(
+                    x=df_h2["Hora_label"], y=df_h2["A_tiempo"],
+                    name="A tiempo", marker_color=_COL["presente"],
+                    marker_line_width=0, opacity=0.3,
+                    hovertemplate="<b>%{x}</b><br>A tiempo: <b>%{y}</b><extra></extra>",
+                ))
+                fig2.add_trace(go.Bar(
+                    x=df_h2["Hora_label"], y=df_h2["Tardanzas"],
+                    name="Tardanzas", marker_color=_COL["tardanza"],
+                    marker_line_width=0, opacity=0.3,
+                    hovertemplate="<b>%{x}</b><br>Tardanzas: <b>%{y}</b><extra></extra>",
+                ))
+                _fig(fig2, 300, barmode="stack", bargap=0.35,
+                     xaxis=dict(title="Hora de llegada", tickfont=dict(size=11)),
+                     yaxis=dict(title="Personas", tickfont=dict(size=11)))
                 st.plotly_chart(fig2, use_container_width=True)
-            st.dataframe(df_r, use_container_width=True, hide_index=True)
         else:
-            st.info("Sin datos de rutas.")
+            st.info("Sin registros para el periodo seleccionado.")
 
-    with tab3:
-        if df_c["Registros"].sum() > 0:
-            c1,c2 = st.columns(2)
+    # ── TAB 2: Por Supervisor (HC) ────────────────────────────────────────────
+    with tab2:
+        if df_sv["Registros"].sum() > 0:
+            df_sv_f = df_sv[df_sv["Registros"] > 0]
+            c1, c2 = st.columns(2)
             with c1:
-                fig = px.bar(df_c, x="Contratista", y=["A_tiempo","Tardanzas"], barmode="group",
-                             color_discrete_map={"A_tiempo":_COL["presente"],"Tardanzas":_COL["tardanza"]})
-                _fig(fig, 340, xaxis=dict(tickangle=-30)); st.plotly_chart(fig, use_container_width=True)
+                st.markdown("#### Registros a tiempo vs tardanzas")
+                fig = _hbar_stacked(df_sv_f, "Supervisor")
+                if fig: st.plotly_chart(fig, use_container_width=True)
             with c2:
-                fig2 = px.pie(df_c, values="Empleados", names="Contratista", hole=0.44,
-                              color_discrete_sequence=px.colors.qualitative.Set2)
-                fig2.update_traces(textposition="inside", textinfo="percent+label",
-                                   marker=dict(line=dict(color="white",width=2)))
-                _fig(fig2, 340, showlegend=False); st.plotly_chart(fig2, use_container_width=True)
-            st.dataframe(df_c, use_container_width=True, hide_index=True)
+                st.markdown("#### % Puntualidad por supervisor")
+                fig2 = _lollipop_pct(df_sv_f, "Supervisor")
+                if fig2: st.plotly_chart(fig2, use_container_width=True)
+            sep()
+            df_sv_show = df_sv_f.copy()
+            df_sv_show["Puntualidad %"] = (df_sv_show["A_tiempo"] / df_sv_show["Registros"].replace(0,1) * 100).round(1)
+            st.dataframe(df_sv_show, use_container_width=True, hide_index=True)
+        else:
+            st.info("Sin registros para el periodo.")
+
+    # ── TAB 3: Por Ruta ───────────────────────────────────────────────────────
+    with tab3:
+        df_r_f = df_r[df_r["Registros"] > 0]
+        if not df_r_f.empty:
+            c1, c2 = st.columns(2)
+            with c1:
+                st.markdown("#### Registros a tiempo vs tardanzas")
+                fig = _hbar_stacked(df_r_f, "Ruta")
+                if fig: st.plotly_chart(fig, use_container_width=True)
+            with c2:
+                st.markdown("#### % Puntualidad por ruta")
+                fig2 = _lollipop_pct(df_r_f, "Ruta")
+                if fig2: st.plotly_chart(fig2, use_container_width=True)
+            sep()
+            df_r_show = df_r_f.copy()
+            df_r_show["Puntualidad %"] = (df_r_show["A_tiempo"] / df_r_show["Registros"].replace(0,1) * 100).round(1)
+            st.dataframe(df_r_show, use_container_width=True, hide_index=True)
+        else:
+            st.info("Sin registros de rutas para el periodo.")
+
+    # ── TAB 4: Por Contratista ────────────────────────────────────────────────
+    with tab4:
+        df_c_f = df_c[df_c["Registros"] > 0] if not df_c.empty else df_c
+        if not df_c_f.empty:
+            c1, c2 = st.columns(2)
+            with c1:
+                st.markdown("#### Registros a tiempo vs tardanzas")
+                fig = _hbar_stacked(df_c_f, "Contratista")
+                if fig: st.plotly_chart(fig, use_container_width=True)
+            with c2:
+                st.markdown("#### Distribucion de empleados")
+                fig2 = _treemap_fig(df_c, "Contratista", "Empleados")
+                if fig2: st.plotly_chart(fig2, use_container_width=True)
+            sep()
+            df_c_show = df_c_f.copy()
+            df_c_show["Puntualidad %"] = (df_c_show["A_tiempo"] / df_c_show["Registros"].replace(0,1) * 100).round(1)
+            st.dataframe(df_c_show, use_container_width=True, hide_index=True)
         else:
             st.info("Sin datos de contratistas.")
 
-    with tab4:
+    # ── TAB 5: Detalle ────────────────────────────────────────────────────────
+    with tab5:
         if not df_reg.empty:
-            c1,c2,c3 = st.columns(3)
-            with c1:
-                rutas_d = ["Todas"] + sorted(df_reg["ruta"].dropna().unique().tolist())
-                rf = st.selectbox("Ruta:", rutas_d, key="det_ruta")
-            with c2:
+            cf1, cf2, cf3, cf4 = st.columns(4)
+            with cf1:
+                svs_d = ["Todos"] + sorted(df_reg["ruta"].dropna().unique().tolist())
+                rf = st.selectbox("Ruta:", svs_d, key="det_ruta")
+            with cf2:
                 conts_d = ["Todos"] + sorted(df_reg["contratista"].dropna().unique().tolist())
                 cf2v = st.selectbox("Contratista:", conts_d, key="det_cont")
-            with c3:
+            with cf3:
                 ef = st.selectbox("Estado:", ["Todos","presente","tardanza"], key="det_est")
+            with cf4:
+                st.markdown("<br>", unsafe_allow_html=True)
+                st.caption(f"{len(df_reg)} registros totales")
             df_det = df_reg.copy()
-            if rf   != "Todas":  df_det = df_det[df_det["ruta"]        == rf]
-            if cf2v != "Todos":  df_det = df_det[df_det["contratista"] == cf2v]
-            if ef   != "Todos":  df_det = df_det[df_det["estado"]      == ef]
-            st.caption(f"{len(df_det)} registros")
+            if rf   != "Todas" and rf != "Todos": df_det = df_det[df_det["ruta"]        == rf]
+            if cf2v != "Todos":                   df_det = df_det[df_det["contratista"] == cf2v]
+            if ef   != "Todos":                   df_det = df_det[df_det["estado"]      == ef]
             if not df_det.empty:
                 ds = df_det[["fecha","nombre","ruta","contratista","dui","hora_entrada","estado"]].copy()
                 ds["estado"] = ds["estado"].map({"presente":"✅ A tiempo","tardanza":"⏰ Tardanza"})
                 ds.columns   = ["Fecha","Nombre","Ruta","Contratista","DUI","Hora","Estado"]
+                st.caption(f"{len(ds)} registros con filtros aplicados")
                 st.dataframe(ds, use_container_width=True, hide_index=True)
             else:
                 st.info("Sin resultados con esos filtros.")
         else:
             st.info("Sin registros para el periodo.")
 
-    with tab5:
-        c1,c2 = st.columns(2)
+    # ── TAB 6: Ranking ────────────────────────────────────────────────────────
+    with tab6:
+        c1, c2 = st.columns(2)
         with c1:
-            st.markdown("#### ⏰ Top empleados con mas tardanzas")
+            st.markdown("#### ⏰ Top 10 — Mas tardanzas")
             df_tard = db.top_tardanzas(10)
             if not df_tard.empty:
-                fig = px.bar(df_tard, x="Tardanzas", y="Nombre", orientation="h",
-                             color="Tardanzas",
-                             color_continuous_scale=["#FEF3C7","#F59E0B","#DC2626"],
-                             text="Tardanzas")
-                fig.update_traces(textposition="outside")
-                _fig(fig, 360, showlegend=False, coloraxis_showscale=False,
-                     yaxis=dict(autorange="reversed"))
+                df_ts = df_tard.sort_values("Tardanzas", ascending=True)
+                y_idx = list(range(len(df_ts)))
+                t_colors = ["#EF4444" if v >= 5 else "#F97316" if v >= 3 else "#F59E0B"
+                            for v in df_ts["Tardanzas"]]
+                fig = go.Figure()
+                for i, (_, row) in enumerate(df_ts.iterrows()):
+                    fig.add_shape(type="line",
+                        x0=0, x1=row["Tardanzas"], y0=i, y1=i,
+                        line=dict(color=t_colors[i], width=3))
+                fig.add_trace(go.Scatter(
+                    x=df_ts["Tardanzas"], y=y_idx,
+                    mode="markers+text",
+                    marker=dict(size=18, color=t_colors, line=dict(color="#0F172A", width=2)),
+                    text=df_ts["Tardanzas"].astype(str),
+                    textposition="middle right",
+                    textfont=dict(size=11, color="#F1F5F9"),
+                    customdata=df_ts["Nombre"],
+                    hovertemplate="<b>%{customdata}</b><br>Tardanzas: <b>%{x}</b><extra></extra>",
+                    showlegend=False,
+                ))
+                _fig(fig, 420,
+                     xaxis=dict(title="Tardanzas", tickfont=dict(size=10)),
+                     yaxis=dict(title=None, tickvals=y_idx, ticktext=df_ts["Nombre"].tolist(),
+                                tickfont=dict(size=10), automargin=True))
                 st.plotly_chart(fig, use_container_width=True)
                 st.dataframe(df_tard, use_container_width=True, hide_index=True)
             else:
-                st.success("Sin tardanzas registradas!")
+                st.success("Sin tardanzas registradas en el periodo.")
         with c2:
-            st.markdown("#### 👨‍💼 Registros por Supervisor")
-            df_all_r = db.asistencias(fi, ff)
-            df_all_r = df_all_r[df_all_r["hora_entrada"].notna()]
-            if not df_all_r.empty and "supervisor_id" in df_all_r.columns:
-                sv_nombres = df_sv.set_index("id")["nombre"].to_dict()
-                df_all_r["supervisor"] = df_all_r["supervisor_id"].map(sv_nombres).fillna("Sin asignar")
-                psv = df_all_r.groupby("supervisor").agg(
-                    Registros=("estado","count"),
-                    A_tiempo =("estado", lambda x: (x=="presente").sum()),
-                    Tardanzas=("estado", lambda x: (x=="tardanza").sum()),
-                ).reset_index()
-                fig2 = px.bar(psv, x="supervisor", y=["A_tiempo","Tardanzas"], barmode="stack",
-                              color_discrete_map={"A_tiempo":_COL["presente"],"Tardanzas":_COL["tardanza"]},
-                              labels={"supervisor":"Supervisor","value":"Registros","variable":"Estado"})
-                _fig(fig2, 360, xaxis=dict(tickangle=-20)); st.plotly_chart(fig2, use_container_width=True)
-                st.dataframe(psv, use_container_width=True, hide_index=True)
+            st.markdown("#### 📅 Asistencia por dia de la semana")
+            if not df_reg.empty:
+                df_dias = df_reg.copy()
+                df_dias["fecha"]   = pd.to_datetime(df_dias["fecha"])
+                df_dias["dia_num"] = df_dias["fecha"].dt.dayofweek
+                dias_m = {0:"Lunes",1:"Martes",2:"Miercoles",3:"Jueves",4:"Viernes",5:"Sabado",6:"Domingo"}
+                df_dias["dia"] = df_dias["dia_num"].map(dias_m)
+                resumen = (df_dias.groupby(["dia_num","dia","estado"]).size()
+                           .reset_index(name="n")
+                           .pivot(index=["dia_num","dia"], columns="estado", values="n")
+                           .fillna(0).reset_index().sort_values("dia_num"))
+                resumen.columns.name = None
+                if "presente" not in resumen.columns: resumen["presente"] = 0
+                if "tardanza" not in resumen.columns: resumen["tardanza"] = 0
+                totales_d = resumen["presente"] + resumen["tardanza"]
+                max_d = max(totales_d.max(), 1)
+                bar_colors = [f"rgba(59,130,246,{0.45 + 0.55*(v/max_d):.2f})" for v in totales_d]
+                fig2 = go.Figure()
+                fig2.add_trace(go.Bar(
+                    x=resumen["dia"], y=resumen["presente"],
+                    name="A tiempo", marker_color=_COL["presente"],
+                    marker_line_width=0,
+                    hovertemplate="<b>%{x}</b><br>A tiempo: <b>%{y}</b><extra></extra>",
+                ))
+                fig2.add_trace(go.Bar(
+                    x=resumen["dia"], y=resumen["tardanza"],
+                    name="Tardanzas", marker_color=_COL["tardanza"],
+                    marker_line_width=0,
+                    hovertemplate="<b>%{x}</b><br>Tardanzas: <b>%{y}</b><extra></extra>",
+                ))
+                # Total annotation on each bar
+                for i, (_, row) in enumerate(resumen.iterrows()):
+                    total_d = int(row["presente"] + row["tardanza"])
+                    if total_d > 0:
+                        fig2.add_annotation(
+                            x=row["dia"], y=total_d,
+                            text=str(total_d),
+                            showarrow=False,
+                            yshift=8,
+                            font=dict(size=10, color="#CBD5E1"),
+                        )
+                _fig(fig2, 420, barmode="stack", bargap=0.25,
+                     xaxis=dict(title=None, tickfont=dict(size=11)),
+                     yaxis=dict(title="Registros", tickfont=dict(size=11)))
+                st.plotly_chart(fig2, use_container_width=True)
             else:
-                st.info("Sin datos de supervisores para el periodo.")
+                st.info("Sin datos para el periodo.")
 
 
 def p_empleados():
@@ -901,21 +1327,17 @@ def p_empleados():
             sep()
             co1,co2 = st.columns(2)
             with co1:
-                pr = df.groupby("ruta").size().reset_index(name="n")
-                fig = px.bar(pr, x="ruta", y="n", color="n",
-                             color_continuous_scale=["#DBEAFE","#1D4ED8"],
-                             labels={"n":"Empleados","ruta":"Ruta"}, text="n")
-                fig.update_traces(textposition="outside")
-                _fig(fig, 280, showlegend=False, coloraxis_showscale=False, xaxis=dict(tickangle=-30, title=None))
-                st.plotly_chart(fig, use_container_width=True)
+                pr = df.groupby("ruta").size().reset_index(name="n").rename(columns={"ruta":"Ruta","n":"Empleados"})
+                pr["A_tiempo"] = pr["Empleados"]
+                pr["Tardanzas"] = 0
+                fig = _hbar_stacked(pr, "Ruta", h=280)
+                if fig:
+                    fig.update_traces(showlegend=False)
+                    st.plotly_chart(fig, use_container_width=True)
             with co2:
-                pc = df.groupby("contratista").size().reset_index(name="n")
-                fig2 = px.pie(pc, values="n", names="contratista", hole=0.44,
-                              color_discrete_sequence=px.colors.qualitative.Set2)
-                fig2.update_traces(textposition="inside", textinfo="percent+label",
-                                   marker=dict(line=dict(color="white",width=2)))
-                _fig(fig2, 280, showlegend=False)
-                st.plotly_chart(fig2, use_container_width=True)
+                pc = df.groupby("contratista").size().reset_index(name="n").rename(columns={"contratista":"Contratista","n":"Empleados"})
+                fig2 = _treemap_fig(pc, "Contratista", "Empleados", h=280)
+                if fig2: st.plotly_chart(fig2, use_container_width=True)
         else:
             st.info("No hay empleados cargados. Usa la pestana Cargar Excel.")
 

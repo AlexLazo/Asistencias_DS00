@@ -410,6 +410,49 @@ class DB:
             """, c, params=params or None)
 
 
+    def stats_supervisor_hc(self, fecha_ini: date = None, fecha_fin: date = None) -> pd.DataFrame:
+        """Stats agrupados por el campo supervisor del HC (no por usuario del sistema)."""
+        if fecha_ini and fecha_fin:
+            join = "ON e.id = a.empleado_id AND a.fecha >= ? AND a.fecha <= ?"
+            params: list = [str(fecha_ini), str(fecha_fin)]
+        else:
+            join = "ON e.id = a.empleado_id"
+            params = []
+        with _open(self.path) as c:
+            return pd.read_sql_query(f"""
+                SELECT
+                    COALESCE(NULLIF(e.supervisor,''), 'Sin asignar')          AS Supervisor,
+                    COUNT(DISTINCT e.id)                                        AS Empleados,
+                    COUNT(a.id)                                                 AS Registros,
+                    COALESCE(SUM(CASE WHEN a.estado='presente' THEN 1 END), 0) AS A_tiempo,
+                    COALESCE(SUM(CASE WHEN a.estado='tardanza' THEN 1 END), 0) AS Tardanzas
+                FROM empleados e
+                LEFT JOIN asistencias a {join}
+                WHERE e.activo = 1
+                GROUP BY e.supervisor
+                ORDER BY Registros DESC
+            """, c, params=params or None)
+
+    def distribucion_horaria(self, fecha_ini: date = None, fecha_fin: date = None) -> pd.DataFrame:
+        """Cantidad de registros por hora del dia."""
+        cond = "WHERE a.hora_entrada IS NOT NULL"
+        params: list = []
+        if fecha_ini and fecha_fin:
+            cond += " AND a.fecha >= ? AND a.fecha <= ?"
+            params = [str(fecha_ini), str(fecha_fin)]
+        with _open(self.path) as c:
+            return pd.read_sql_query(f"""
+                SELECT
+                    CAST(SUBSTR(a.hora_entrada, 1, 2) AS INTEGER) AS Hora,
+                    COUNT(*) AS Total,
+                    SUM(CASE WHEN a.estado='presente' THEN 1 ELSE 0 END) AS A_tiempo,
+                    SUM(CASE WHEN a.estado='tardanza' THEN 1 ELSE 0 END) AS Tardanzas
+                FROM asistencias a
+                {cond}
+                GROUP BY Hora
+                ORDER BY Hora
+            """, c, params=params or None)
+
     # ── Consultas adicionales ─────────────────────────────────────────────────
 
     def tendencia_semana(self) -> pd.DataFrame:
