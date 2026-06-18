@@ -1,20 +1,9 @@
-[server]
-port = 8501
-address = "0.0.0.0"
-headless = true
-enableCORS = false
-enableXsrfProtection = false
-maxUploadSize = 200
-
-[browser]
-gatherUsageStats = false
-serverAddress = "0.0.0.0"
-
 [theme]
-primaryColor = "#007bff"
-backgroundColor = "#ffffff"
-secondaryBackgroundColor = "#f8f9fa"
-textColor = "#262730"
+primaryColor             = "#3B82F6"
+backgroundColor          = "#0F172A"
+secondaryBackgroundColor = "#1E293B"
+textColor                = "#F1F5F9"
+font                     = "sans serif"
 
-[global]
-developmentMode = false
+[server]
+headless = true
