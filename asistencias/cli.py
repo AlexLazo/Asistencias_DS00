@@ -3,6 +3,7 @@ Comandos de administración.
 
   python -m asistencias.cli migrar
   python -m asistencias.cli importar-legado ruta/a/asistencias_vieja.db
+  python -m asistencias.cli importar-legado respaldo_20261128.xlsx
   python -m asistencias.cli importar-hc "HC - 2026.xlsx"
   python -m asistencias.cli crear-admin usuario "Nombre Completo"
 """
@@ -32,7 +33,10 @@ def _cmd_importar_legado(args) -> int:
 
     migrar()
     with session_scope() as s:
-        print(legado.importar(s, args.archivo))
+        if args.archivo.lower().endswith((".xlsx", ".xls")):
+            print(legado.importar_respaldo_excel(s, args.archivo))
+        else:
+            print(legado.importar(s, args.archivo))
     return 0
 
 
@@ -78,7 +82,8 @@ def main(argv=None) -> int:
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("migrar", help="Aplica migraciones y crea el admin inicial").set_defaults(fn=_cmd_migrar)
 
-    pl = sub.add_parser("importar-legado", help="Importa la base SQLite de la versión anterior")
+    pl = sub.add_parser("importar-legado",
+                        help="Importa la base SQLite (.db) o el respaldo Excel (.xlsx) de la versión anterior")
     pl.add_argument("archivo")
     pl.set_defaults(fn=_cmd_importar_legado)
 

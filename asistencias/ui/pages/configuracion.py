@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import os
+import tempfile
 from datetime import timedelta
 
 import streamlit as st
 from sqlalchemy import func, select
 
+from ... import legado
 from ...db import session_scope
 from ...models import DIM_RUTA, DIM_SUPERVISOR_HC, ROLES, Asistencia
 from ...services import ajustes, auditoria, auth, reportes
@@ -228,8 +231,38 @@ def _tab_sistema() -> None:
                        file_name=f"respaldo_{hoy():%Y%m%d}.xlsx", mime=XLSX, type="primary")
     st.caption("Para un respaldo completo de la base usa los backups de PostgreSQL de Railway.")
     sep(12)
+    _importar_version_anterior()
+    sep(12)
     st.markdown("#### 🧾 Auditoría (últimos 300 eventos)")
     st.dataframe(log, width="stretch", hide_index=True, height=420)
+
+
+def _importar_version_anterior() -> None:
+    st.markdown("#### ⬆️ Importar datos de la versión anterior")
+    st.caption(
+        "Sube el **respaldo Excel** que genera la versión anterior (Configuración → Base de datos → "
+        "Generar respaldo Excel) o su archivo **asistencias.db**. Empleados y asistencias se emparejan "
+        "por DUI; lo que ya exista no se duplica, así que puedes repetir la importación sin riesgo."
+    )
+    archivo = st.file_uploader("Respaldo (.xlsx) o base (.db)", type=["xlsx", "db", "sqlite"], key="up_legado")
+    if not archivo or not st.button("Importar", type="primary", key="btn_legado"):
+        return
+    try:
+        with session_scope() as s:
+            if archivo.name.lower().endswith(".xlsx"):
+                res = legado.importar_respaldo_excel(s, archivo)
+            else:
+                with tempfile.NamedTemporaryFile(suffix=".db", delete=False) as tmp:
+                    tmp.write(archivo.getbuffer())
+                try:
+                    res = legado.importar(s, tmp.name)
+                finally:
+                    os.unlink(tmp.name)
+            auditoria.registrar(s, state.usuario().id, "importar_version_anterior", "sistema", None, archivo.name)
+    except Exception as e:  # archivo inválido o de otro formato
+        st.error(f"No se pudo importar: {e}")
+        return
+    _ok(f"✅ Importación completa — {res}")
 
 
 def render() -> None:

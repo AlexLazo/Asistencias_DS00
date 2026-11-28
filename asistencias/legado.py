@@ -1,7 +1,10 @@
 """
-Importa una base SQLite de la versión anterior (v2–v4) al esquema nuevo.
+Importa datos de la versión anterior (v2–v4) al esquema nuevo, desde:
+  * la base SQLite (`asistencias.db`), o
+  * el "respaldo Excel" que genera la v4 en Configuración → Base de datos.
 
-Es idempotente: se puede ejecutar varias veces sin duplicar datos.
+Ambas importaciones son idempotentes: se pueden ejecutar varias veces sin
+duplicar datos.
   * Usuarios: se conservan las contraseñas (formato SHA-256 heredado que se
     convierte a bcrypt en el primer inicio de sesión). El primer usuario pasa
     a ser administrador. La contraseña por defecto 'sv2024' obliga a cambiarla.
@@ -16,6 +19,7 @@ import sqlite3
 from dataclasses import dataclass
 from datetime import date
 
+import pandas as pd
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -146,3 +150,87 @@ def _asistencias(s, src, res, mapa_usuarios, mapa_empleados) -> None:
         ))
         ya.add((emp_id, fecha))
         res.asistencias += 1
+
+
+# ── Respaldo Excel de la v4 ───────────────────────────────────────────────────
+
+def _txt(v) -> str:
+    return "" if v is None or pd.isna(v) else str(v).strip()
+
+
+def es_respaldo_v4(hojas: dict) -> bool:
+    asis = hojas.get("Asistencias")
+    return asis is not None and {"dui", "fecha", "hora_entrada", "estado"} <= set(asis.columns)
+
+
+def importar_respaldo_excel(s: Session, fuente) -> ResultadoLegado:
+    """
+    Importa el respaldo Excel de la v4 (hojas `Empleados` y `Asistencias`).
+    Empleados y asistencias se emparejan por DUI; los usuarios no vienen en
+    el respaldo, así que los registros quedan sin "registrado por".
+    """
+    hojas = pd.read_excel(fuente, sheet_name=None, dtype=str)
+    if not es_respaldo_v4(hojas):
+        raise ValueError("El archivo no parece un respaldo de la versión anterior "
+                         "(falta la hoja 'Asistencias' con dui, fecha, hora_entrada y estado).")
+    res = ResultadoLegado()
+    existentes = {e.dui: e for e in s.scalars(select(Empleado)).all()}
+
+    def asegurar_empleado(r: dict, activo: bool = True) -> Empleado | None:
+        dui = normalizar_dui(r.get("dui"))
+        if not dui:
+            return None
+        e = existentes.get(dui)
+        if e is not None:
+            return e
+        e = Empleado(
+            dui=dui,
+            nombre=_txt(r.get("nombre")) or "Sin nombre",
+            ruta=_txt(r.get("ruta")),
+            tipo_ruta=_txt(r.get("tipo_ruta")),
+            posicion=_txt(r.get("posicion")),
+            contratista=_txt(r.get("contratista")),
+            supervisor_hc=_txt(r.get("supervisor")),
+            pin=normalizar_pin(r.get("pin")),
+            activo=activo,
+        )
+        s.add(e)
+        s.flush()
+        existentes[dui] = e
+        res.empleados_nuevos += 1
+        return e
+
+    emp_hoja = hojas.get("Empleados")
+    if emp_hoja is not None and "dui" in emp_hoja.columns:
+        for r in emp_hoja.to_dict("records"):
+            antes = res.empleados_nuevos
+            activo = _txt(r.get("activo")) not in ("0", "0.0", "False", "false")
+            if asegurar_empleado(r, activo) is not None and res.empleados_nuevos == antes:
+                res.empleados_existentes += 1
+
+    ya = set(s.execute(select(Asistencia.empleado_id, Asistencia.fecha)).all())
+    for r in hojas["Asistencias"].to_dict("records"):
+        if not _txt(r.get("hora_entrada")):
+            continue  # filas sin registro
+        e = asegurar_empleado(r)
+        try:
+            fecha = date.fromisoformat(_txt(r.get("fecha"))[:10])
+            hora = parse_hora(_txt(r.get("hora_entrada")))
+        except ValueError:
+            e = None
+        if e is None:
+            res.asistencias_omitidas += 1
+            continue
+        if (e.id, fecha) in ya:
+            res.asistencias_omitidas += 1
+            continue
+        estado = _txt(r.get("estado"))
+        s.add(Asistencia(
+            empleado_id=e.id, fecha=fecha, hora_entrada=hora,
+            estado=estado if estado in ("presente", "tardanza") else "presente",
+            origen="legado",
+        ))
+        ya.add((e.id, fecha))
+        res.asistencias += 1
+    auditoria.registrar(s, None, "importar_respaldo_v4", "sistema", None, str(res))
+    return res

@@ -58,3 +58,54 @@ def test_importacion_legado(sesion, tmp_path):
         r2 = legado.importar(s, str(vieja))
         assert (r2.usuarios, r2.empleados_nuevos, r2.asistencias) == (0, 0, 0)
         assert s.scalar(select(func.count()).select_from(Asistencia)) == 2
+
+
+def _respaldo_v4(path):
+    """Mismo formato que DB.exportar_excel() de la v4."""
+    import pandas as pd
+
+    asis = pd.DataFrame([
+        {"empleado_id": 10, "nombre": "Ana", "ruta": "R1", "tipo_ruta": "", "posicion": "", "contratista": "C1",
+         "dui": "000000001", "fecha": "2026-06-01", "hora_entrada": "06:55:00", "estado": "presente", "supervisor_id": 1},
+        {"empleado_id": 10, "nombre": "Ana", "ruta": "R1", "tipo_ruta": "", "posicion": "", "contratista": "C1",
+         "dui": "000000001", "fecha": "2026-06-02", "hora_entrada": "07:45:00", "estado": "tardanza", "supervisor_id": 1},
+        {"empleado_id": 12, "nombre": "Nuevo", "ruta": "R3", "tipo_ruta": "", "posicion": "", "contratista": "C2",
+         "dui": "000000009", "fecha": "2026-06-02", "hora_entrada": "06:00:00", "estado": "presente", "supervisor_id": 1},
+    ])
+    emps = pd.DataFrame([
+        {"id": 10, "nombre": "Ana", "ruta": "R1", "tipo_ruta": "", "posicion": "", "contratista": "C1",
+         "supervisor": "JOSE", "dui": "000000001", "pin": None, "activo": 1, "cargado_en": None},
+        {"id": 11, "nombre": "Beto", "ruta": "R2", "tipo_ruta": "", "posicion": "", "contratista": "C1",
+         "supervisor": "", "dui": "000000002", "pin": "77", "activo": 1, "cargado_en": None},
+    ])
+    with pd.ExcelWriter(path) as w:
+        asis.to_excel(w, sheet_name="Asistencias", index=False)
+        pd.DataFrame({"Ruta": []}).to_excel(w, sheet_name="Por_Ruta", index=False)
+        emps.to_excel(w, sheet_name="Empleados", index=False)
+    return str(path)
+
+
+def test_importacion_respaldo_excel(sesion, tmp_path):
+    archivo = _respaldo_v4(tmp_path / "respaldo.xlsx")
+    with sesion() as s:
+        r = legado.importar_respaldo_excel(s, archivo)
+    assert (r.empleados_nuevos, r.asistencias, r.asistencias_omitidas) == (3, 3, 0)
+    with sesion() as s:
+        ana = s.scalar(select(Empleado).where(Empleado.dui == "000000001"))
+        assert ana.supervisor_hc == "JOSE"
+        assert s.scalar(select(Empleado.pin).where(Empleado.dui == "000000002")) == "77"
+        estados = sorted(a.estado for a in s.scalars(select(Asistencia).where(Asistencia.empleado_id == ana.id)))
+        assert estados == ["presente", "tardanza"]
+    with sesion() as s:  # idempotente
+        r2 = legado.importar_respaldo_excel(s, archivo)
+        assert (r2.empleados_nuevos, r2.asistencias, r2.asistencias_omitidas) == (0, 0, 3)
+
+
+def test_respaldo_invalido(sesion, tmp_path):
+    import pandas as pd
+    import pytest
+
+    p = tmp_path / "otro.xlsx"
+    pd.DataFrame({"x": [1]}).to_excel(p, index=False)
+    with sesion() as s, pytest.raises(ValueError, match="respaldo"):
+        legado.importar_respaldo_excel(s, str(p))

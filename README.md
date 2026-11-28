@@ -18,7 +18,7 @@ ruta, contratista y supervisor. Hecho con Streamlit + SQLAlchemy y funciona con
 | Fechas | Mezcla de UTC y UTC-6 | Una sola fuente: `America/El_Salvador` |
 | Trazabilidad | Ninguna | Bitácora de auditoría (logins, horas manuales, anulaciones, importaciones, cambios) |
 | Rendimiento | Cientos de widgets por fila; tablas completas en cada clic | Tabla editable con selección múltiple, agregaciones en SQL, caché con invalidación |
-| Calidad | Sin pruebas | 39 pruebas (SQLite y PostgreSQL) + CI en GitHub Actions |
+| Calidad | Sin pruebas | 41 pruebas (SQLite y PostgreSQL) + CI en GitHub Actions |
 
 ## Arquitectura
 
@@ -105,24 +105,28 @@ TEST_PG_URL=postgresql://usuario:clave@localhost:5432/postgres pytest --deselect
    - Opcionales: `APP_TZ` (por defecto `America/El_Salvador`), `SESSION_HOURS` (por defecto `12`).
 3. Despliega. El `Procfile` aplica las migraciones antes de arrancar.
 
-### Migrar los datos de la v4
+### Migrar los datos de la v4 (sin consola)
 
-La v4 guardaba todo en `asistencias.db`. Hay que usar la copia **más reciente**:
+> ⚠️ **Antes de desplegar**: la v4 guarda los datos dentro del contenedor. Si el
+> servicio no tiene un volumen, **cualquier despliegue nuevo borra lo registrado
+> desde el último despliegue**. Saca el respaldo primero.
 
-- Si el servicio de Railway tenía un volumen montado, descarga el archivo desde ese
-  volumen **antes** de cambiar de versión.
-- Si no tenía volumen, los datos se reiniciaban en cada despliegue y la copia
-  válida es la del repositorio: `git show 7e94607:asistencias.db > asistencias_v4.db`
+1. En la app **vieja**: Configuración → Base de datos → **Generar respaldo Excel**
+   → **Descargar**. El archivo contiene todos los empleados y asistencias.
+2. Despliega la v5 (pasos de arriba) e ingresa con `ADMIN_USER` / `ADMIN_PASSWORD`.
+3. En la app **nueva**: Configuración → Sistema → **Importar datos de la versión
+   anterior** → sube el Excel → **Importar**.
 
-Después, con la URL pública de la base de Railway (pestaña *Connect* de Postgres):
+La importación empareja todo por DUI y es idempotente: si se repite, no duplica
+nada. También acepta el archivo `asistencias.db` y existe por línea de comandos:
 
 ```bash
-DATABASE_URL="postgresql://…railway…" python -m asistencias.cli importar-legado asistencias_v4.db
+DATABASE_URL="postgresql://…railway…" python -m asistencias.cli importar-legado respaldo.xlsx
 ```
 
-La importación es idempotente: si se ejecuta dos veces, no duplica datos. El primer
-usuario de la v4 pasa a ser administrador. Si su contraseña era `sv2024`, el
-sistema obliga a cambiarla.
+Al importar un `.db`, el primer usuario de la v4 pasa a ser administrador. Si su
+contraseña era `sv2024`, el sistema obliga a cambiarla. El respaldo Excel no
+incluye usuarios: hay que crearlos en Configuración → Usuarios.
 
 ### Configuración inicial recomendada (como administrador)
 
