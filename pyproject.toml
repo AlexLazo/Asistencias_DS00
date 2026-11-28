@@ -1,0 +1,14 @@
+[project]
+name = "asistencias"
+version = "5.0.0"
+description = "Sistema de Control de Asistencias"
+requires-python = ">=3.11"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+filterwarnings = ["ignore::DeprecationWarning"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"

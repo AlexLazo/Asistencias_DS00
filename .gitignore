@@ -1,0 +1,20 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+
+# Datos: nunca subir bases de datos ni archivos con datos personales
+data/
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.xlsx
+*.xls
+
+# Entorno
+.env
+.streamlit/secrets.toml
