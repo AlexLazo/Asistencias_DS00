@@ -9,6 +9,7 @@ import pandas as pd
 import streamlit as st
 
 from ..db import migrar, session_scope
+from ..legado import importar_automatico
 from ..services import ajustes, empleados, reportes
 from ..services.auth import UsuarioActual, asegurar_admin_inicial, limpiar_sesiones_expiradas
 
@@ -21,6 +22,7 @@ def inicializar() -> dict:
     """Se ejecuta una vez por proceso: migraciones + admin inicial."""
     migrar()
     with session_scope() as s:
+        importar_automatico(s)
         asegurar_admin_inicial(s)
         limpiar_sesiones_expiradas(s)
     return {"version": 0}

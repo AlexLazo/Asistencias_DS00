@@ -109,3 +109,28 @@ def test_respaldo_invalido(sesion, tmp_path):
     pd.DataFrame({"x": [1]}).to_excel(p, index=False)
     with sesion() as s, pytest.raises(ValueError, match="respaldo"):
         legado.importar_respaldo_excel(s, str(p))
+
+
+def test_rescate_automatico_desde_database_path(sesion, tmp_path, monkeypatch):
+    vieja = tmp_path / "volumen.db"
+    _base_vieja(vieja)
+    monkeypatch.setenv("DATABASE_PATH", str(vieja))
+    with sesion() as s:
+        assert legado.importar_automatico(s).asistencias == 2
+    with sesion() as s:  # con datos ya cargados no vuelve a importar
+        assert legado.importar_automatico(s) is None
+    monkeypatch.setenv("DATABASE_PATH", str(tmp_path / "no_existe.db"))
+    with sesion() as s:
+        assert legado.importar_automatico(s) is None
+
+
+def test_sqlite_en_volumen_de_railway(tmp_path, monkeypatch):
+    from asistencias import config
+
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.setenv("RAILWAY_VOLUME_MOUNT_PATH", str(tmp_path / "vol"))
+    config.get_settings.cache_clear()
+    try:
+        assert config.get_settings().database_url == f"sqlite:///{tmp_path / 'vol' / 'asistencias_v5.db'}"
+    finally:
+        config.get_settings.cache_clear()

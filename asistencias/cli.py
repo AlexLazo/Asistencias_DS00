@@ -21,8 +21,10 @@ from .db import migrar, session_scope
 def _cmd_migrar(_args) -> int:
     migrar()
     with session_scope() as s:
+        from .legado import importar_automatico
         from .services.auth import asegurar_admin_inicial
 
+        importar_automatico(s)
         asegurar_admin_inicial(s)
     print("Base de datos al día.")
     return 0

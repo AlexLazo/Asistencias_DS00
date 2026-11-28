@@ -4,13 +4,16 @@ Configuración leída de variables de entorno.
 Variables soportadas:
   DATABASE_URL          URL de SQLAlchemy. Railway entrega `postgresql://...`;
                         se adapta automáticamente al driver psycopg 3.
-                        Por defecto: SQLite local en ./data/asistencias.db
+                        Por defecto: SQLite en el volumen de Railway
+                        (RAILWAY_VOLUME_MOUNT_PATH) o en ./data/asistencias_v5.db
   APP_TZ                Zona horaria IANA (por defecto America/El_Salvador)
   SESSION_HOURS         Duración de la sesión en horas (por defecto 12)
   ADMIN_USER            Usuario administrador inicial (solo si no hay usuarios)
   ADMIN_PASSWORD        Contraseña del administrador inicial
   ADMIN_NAME            Nombre visible del administrador inicial
   HORA_LIMITE_DEFAULT   Hora límite por defecto HH:MM (por defecto 08:00)
+  DATABASE_PATH         (v4) Ruta de la base SQLite de la versión anterior. Si
+                        existe y la base nueva está vacía, se importa sola.
 """
 
 from __future__ import annotations
@@ -49,9 +52,15 @@ class Settings:
 
 
 def _default_sqlite_url() -> str:
-    data_dir = BASE_DIR / "data"
-    data_dir.mkdir(exist_ok=True)
-    return f"sqlite:///{data_dir / 'asistencias.db'}"
+    """
+    Sin DATABASE_URL se usa SQLite. Si el servicio de Railway tiene un volumen
+    montado, la base se guarda ahí para que sobreviva a los despliegues.
+    El nombre es distinto al de la v4 para no chocar con su archivo.
+    """
+    volumen = os.getenv("RAILWAY_VOLUME_MOUNT_PATH")
+    data_dir = Path(volumen) if volumen else BASE_DIR / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    return f"sqlite:///{data_dir / 'asistencias_v5.db'}"
 
 
 @lru_cache(maxsize=1)

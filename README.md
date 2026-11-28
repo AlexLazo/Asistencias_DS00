@@ -62,7 +62,7 @@ pip install -r requirements-dev.txt
 streamlit run app.py
 ```
 
-Sin `DATABASE_URL` se usa SQLite en `data/asistencias.db`. Al primer arranque se
+Sin `DATABASE_URL` se usa SQLite en `data/asistencias_v5.db` (o en el volumen de Railway si el servicio tiene uno). Al primer arranque se
 crea el usuario **admin**. Su contraseña temporal sale en la consola, salvo que
 definas `ADMIN_PASSWORD`. Se pide cambiarla al ingresar.
 
@@ -104,6 +104,14 @@ TEST_PG_URL=postgresql://usuario:clave@localhost:5432/postgres pytest --deselect
    - `ADMIN_USER` y `ADMIN_PASSWORD`: administrador inicial. Solo se usan si la base está vacía.
    - Opcionales: `APP_TZ` (por defecto `America/El_Salvador`), `SESSION_HOURS` (por defecto `12`).
 3. Despliega. El `Procfile` aplica las migraciones antes de arrancar.
+
+Sin PostgreSQL la app también arranca: usa SQLite y, si el servicio tiene un
+volumen, guarda la base ahí. **Sin volumen ni PostgreSQL los datos se reinician
+en cada despliegue**, igual que en la v4. Si no definiste `ADMIN_PASSWORD`, la
+contraseña temporal del usuario `admin` aparece en los *Deploy Logs* de Railway.
+
+Si la v4 guardaba su base en un volumen (variable `DATABASE_PATH`), la v5 la
+detecta e importa sola en el primer arranque.
 
 ### Migrar los datos de la v4 (sin consola)
 

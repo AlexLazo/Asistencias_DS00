@@ -15,6 +15,8 @@ duplicar datos.
 from __future__ import annotations
 
 import hashlib
+import logging
+import os
 import sqlite3
 from dataclasses import dataclass
 from datetime import date
@@ -30,6 +32,7 @@ from .services.empleados import normalizar_dui, normalizar_pin
 from .timeutil import parse_hora, validar_hora_hhmm
 
 _HASH_DEFAULT = hashlib.sha256(b"sv2024").hexdigest()
+log = logging.getLogger(__name__)
 
 
 @dataclass
@@ -59,6 +62,33 @@ def importar(s: Session, ruta_sqlite: str) -> ResultadoLegado:
     finally:
         src.close()
     auditoria.registrar(s, None, "importar_legado", "sistema", None, str(res))
+    return res
+
+
+def es_base_v4(ruta: str) -> bool:
+    try:
+        src = sqlite3.connect(f"file:{ruta}?mode=ro", uri=True)
+        try:
+            tablas = {r[0] for r in src.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        finally:
+            src.close()
+    except sqlite3.Error:
+        return False
+    return {"supervisores", "empleados", "asistencias"} <= tablas
+
+
+def importar_automatico(s: Session) -> ResultadoLegado | None:
+    """
+    Rescate al arrancar: si la v4 guardaba su base en DATABASE_PATH (p. ej. un
+    volumen de Railway) y la base nueva no tiene empleados, la importa.
+    """
+    ruta = os.getenv("DATABASE_PATH")
+    if not ruta or not os.path.isfile(ruta) or not es_base_v4(ruta):
+        return None
+    if s.scalar(select(Empleado.id).limit(1)) is not None:
+        return None
+    res = importar(s, ruta)
+    log.warning("Datos de la versión anterior importados desde %s: %s", ruta, res)
     return res
 
 
