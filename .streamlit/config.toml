@@ -8,5 +8,13 @@ font                     = "sans serif"
 [server]
 headless = true
 port = 8080
-enableCORS = false
-enableXsrfProtection = false
+# Protección XSRF y CORS activas (valores por defecto de Streamlit).
+maxUploadSize = 20
+
+[client]
+# No mostrar trazas internas a los usuarios
+showErrorDetails = false
+toolbarMode = "minimal"
+
+[browser]
+gatherUsageStats = false
